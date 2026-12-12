@@ -70,6 +70,15 @@ const CLUB_NAMES = [
   'Blitz Music Club', 'P1 Club München', 'Rote Sonne', 'Harry Klein Vault', 'Bahnwärter Thiel',
   'Kaufleuten Club', 'Hive Club Zürich', 'Friedas Büxe', 'Klaus Underground', 'Supermarket Club',
   'Klangwerk Arena', 'Subzero Bunker',
+  // +40 Extra Clubs across DACH
+  'The Loft Gürtel', 'Chaya Fuera', 'Gürtelbräu Basement', 'Club Berlin Wien', 'Kramladen Club',
+  'Roxy Club Wien', 'Empire St. Martin', 'Monkeys Club Graz', 'Mausefalle Graz', 'Postgarage Graz',
+  'Take Five Salzburg', 'Daimler’s Club Salzburg', 'Watzmann Keller', 'Segabar Salzburg', 'Kulturfabrik Salzburg',
+  'Cembrankeller Linz', 'Musikpark A1 Plus', 'Cheeese Club Linz', 'Posthof Arena', 'Sputnik Rockclub',
+  'M+Club Innsbruck', 'Dachsbau Club', 'Weekender Club', 'Filou Innsbruck', 'P.M.K. Bunker',
+  'Fabrik Klagenfurt', 'Kamasutra Club', 'Nachtschicht Klagenfurt', 'Mausefalle Villach', 'Drop In Club',
+  'Neuraum München', '089 Bar & Club', 'Call me Drella', 'Milchbar München', 'Sweet Club München',
+  'Mascotte Club Zürich', 'Plaza Klub Zürich', 'Jade Club Zürich', 'Exil Club Zürich', 'Aura Club Zürich',
 ];
 
 const BAR_NAMES = [
@@ -84,6 +93,16 @@ const BAR_NAMES = [
   'Schumann’s Bar', 'Bar Gabányi', 'Pusser’s Cocktailbar', 'Ory Bar München', 'High Bar Werksviertel',
   'Old Crow Zürich', 'Widder Bar', 'Tales Bar', 'Bar Münster', 'Clouds Bar Tower',
   'Nocturne Mixology', 'Midnight Botanica',
+  // +40 Extra Bars across DACH
+  'Kleinod Prunkstück', 'If Dogs Run Free', 'Matiki Bar Wien', 'Botanical Garden Bar', 'Lamee Rooftop',
+  'Atmosphere Rooftop', 'Neni am Wasser', 'Mon Ami Bar', 'Heuer am Karlsplatz', 'Kleine Bar Wien',
+  'Baristas & Spirits Graz', 'Churchill Bar Graz', 'Kalte Ente Graz', 'Cohibar Graz', 'Area 5 Rooftop Graz',
+  'Stiegl-Keller Lounge', 'Stein Rooftop Salzburg', 'Pepe’s Cocktailbar', 'Flip Lounge Salzburg', 'Szenario Bar',
+  'Cubar Linz', 'Walker Bar Linz', 'Glorious Bastards Bar', 'Stadtliebe Lounge', 'Chelsea Pub Linz',
+  'Tribaun Craft Bar', '6020 Rooftop Innsbruck', 'Galway Bay Bar', 'Machete Burrito & Bar', 'Zappa Music Bar',
+  '1516 Bar Klagenfurt', 'Lakeside Bar Wörthersee', 'Bierhaus Zum Augustin', 'Freudenhaus Lounge', 'Kult Bar',
+  'Zephyr Bar München', 'Circle Bar München', 'Trisoux Bar', 'Flushing Meadows Rooftop', 'Negroni Bar München',
+  'Kronenhalle Bar Zürich', 'Raygrodski Bar', 'Bar Basso Zürich', 'Dante Bar Zürich', 'George Bar & Grill',
 ];
 
 const GENRES = ['Techno', 'House', 'Hip-Hop / RnB', 'Electronic / Melodic', 'Pop / Charts', 'Drum & Bass', 'Afro House', 'Indie Dance'];
@@ -311,7 +330,7 @@ export async function seedBulkData(ctx: {
       ownerId: idx % 5 === 0 ? ctx.barOwnerId : createdUsers[(idx + 15) % createdUsers.length].id,
       kind: 'bar',
       name,
-      slug: `${slugify(name)}-${idx + 60}`,
+      slug: `${slugify(name)}-${idx + 200}`,
       description: `Stilvolle Cocktailbar & Lounge in ${city.name} spezialisiert auf ${d1}, ${d2} und entspannte Late-Night-Beats.`,
       address: `${street} ${5 + (idx % 65)}`,
       city: city.name,
@@ -379,7 +398,7 @@ export async function seedBulkData(ctx: {
 
   await batchInsert(
     bottlePackages,
-    bulkVenues.slice(0, 60).map((v, i) => ({
+    bulkVenues.slice(0, 120).map((v, i) => ({
       venueId: v.id,
       name: i % 2 === 0 ? 'VIP Mainstage Table' : 'Gold Lounge Booth',
       description: 'Reservierter Premium-Tisch inkl. bevorzugtem Einlass.',
@@ -394,7 +413,7 @@ export async function seedBulkData(ctx: {
 
   const createdZones = await batchInsert(
     venueZones,
-    bulkVenues.slice(0, 50).map((v, i) => ({
+    bulkVenues.slice(0, 100).map((v, i) => ({
       venueId: v.id,
       name: i % 2 === 0 ? 'VIP Galerie' : 'Mainfloor Lounge',
       color: i % 2 === 0 ? '#8b5cf6' : '#ec4899',
@@ -431,15 +450,18 @@ export async function seedBulkData(ctx: {
   }
   const bulkVenueBenefits = await batchInsert(allianceVenueBenefits, allianceBenefitRows, 40);
 
-  // 3. +58 Upcoming Events across next 30 days + Ticket Categories
-  const bulkEventRows = Array.from({ length: 58 }, (_, idx) => {
+  // 3. +100 Upcoming Events across tonight & next 30 days + Ticket Categories
+  const bulkEventRows = Array.from({ length: 100 }, (_, idx) => {
     const v = bulkVenues[idx % bulkVenues.length];
     const dj1 = DJ_NAMES[idx % DJ_NAMES.length];
     const dj2 = DJ_NAMES[(idx + 5) % DJ_NAMES.length];
     const genre = GENRES[idx % GENRES.length];
     const prefix = EVENT_PREFIXES[idx % EVENT_PREFIXES.length];
     const title = `${prefix}: ${dj1} @ ${v.name}`;
-    const startMs = now + (idx % 24 + 1) * 86400_000 + (22 * 3600_000);
+    const startMs =
+      idx < 14
+        ? now + (3 + (idx % 4)) * 3600_000
+        : now + ((idx % 24) + 1) * 86400_000 + 22 * 3600_000;
     const cover = CLUB_IMAGES[(idx + 2) % CLUB_IMAGES.length];
     return {
       venueId: v.id,
@@ -450,8 +472,8 @@ export async function seedBulkData(ctx: {
       startTime: new Date(startMs).toISOString(),
       endTime: new Date(startMs + 6 * 3600_000).toISOString(),
       coverImageUrl: cover,
-      status: idx < 54 ? 'published' : 'draft',
-      verificationStatus: idx < 54 ? 'approved' : 'pending',
+      status: idx < 94 ? 'published' : 'draft',
+      verificationStatus: idx < 94 ? 'approved' : 'pending',
       minAge: 18,
       genre,
       lineup: JSON.stringify([dj1, dj2, 'Local Support']),
