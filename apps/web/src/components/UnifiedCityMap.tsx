@@ -1,8 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import * as maplibregl from 'maplibre-gl';
+import maplibreWorkerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?url';
 import { ExternalLink, MapPin } from 'lucide-react';
 import type { EventDTO, VenueListItemDTO } from '@clubify/shared';
 import { CITY_COORDS, useApp } from '../lib/context';
+
+// Ensure MapLibre's module WebWorker resolves to a real JS asset in Vite/Vercel production builds
+maplibregl.setWorkerUrl(maplibreWorkerUrl);
 
 const CROWD_HEX: Record<string, string> = {
   chill: '#34d399',
