@@ -1,0 +1,301 @@
+@import "tailwindcss";
+@import "maplibre-gl/dist/maplibre-gl.css";
+@import "leaflet/dist/leaflet.css";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-display: "Space Grotesk", "Plus Jakarta Sans", ui-sans-serif, sans-serif;
+}
+
+:root {
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+html,
+body {
+  min-height: 100%;
+  font-family: var(--font-sans);
+  -webkit-tap-highlight-color: transparent;
+  overscroll-behavior-y: none;
+}
+
+body {
+  background-color: #f6f6fb;
+  color: #0d0d16;
+  transition: background-color 0.2s ease, color 0.2s ease;
+}
+
+.dark body {
+  background-color: #07070c;
+  color: #f4f4fa;
+}
+
+h1, h2, h3, .font-display {
+  font-family: var(--font-display);
+  letter-spacing: -0.025em;
+}
+
+button, a {
+  cursor: pointer;
+}
+
+.glass-card {
+  background: rgba(255, 255, 255, 0.88);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  border: 1px solid rgba(15, 15, 30, 0.08);
+}
+
+.dark .glass-card {
+  background: rgba(16, 16, 26, 0.78);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.club-gradient {
+  background: linear-gradient(135deg, #8b5cf6 0%, #ec4899 100%);
+}
+
+.club-gradient-text {
+  background: linear-gradient(135deg, #c084fc 0%, #f472b6 55%, #fb7185 100%);
+  -webkit-background-clip: text;
+  -webkit-text-fill-color: transparent;
+}
+
+/* Fluid Ultrawide Container (Mobile -> 1440px -> 2560px / 3440px Ultrawide) */
+.container-wide {
+  width: 100%;
+  max-width: 1920px;
+  margin-left: auto;
+  margin-right: auto;
+}
+
+.editorial-card {
+  position: relative;
+  overflow: hidden;
+  border-radius: 1.75rem;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(14, 14, 22, 0.8);
+  transition: transform 280ms cubic-bezier(0.22, 1, 0.36, 1), border-color 220ms ease, box-shadow 280ms ease;
+}
+html:not(.dark) .editorial-card {
+  border-color: rgba(15, 23, 42, 0.08);
+  background: #ffffff;
+}
+.editorial-card:hover {
+  transform: translateY(-3px);
+  border-color: rgba(139, 92, 246, 0.45);
+  box-shadow: 0 24px 48px -20px rgba(139, 92, 246, 0.25);
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+@keyframes marquee {
+  0% { transform: translateX(0); }
+  100% { transform: translateX(-50%); }
+}
+
+.animate-marquee {
+  display: flex;
+  width: max-content;
+  animation: marquee 32s linear infinite;
+}
+
+@keyframes clubify-ribbon-glint {
+  0%, 100% {
+    opacity: 0.78;
+  }
+  50% {
+    opacity: 1;
+    filter: drop-shadow(0 0 4px rgba(139, 92, 246, 0.65));
+  }
+}
+
+.clubify-ribbon-glint {
+  animation: clubify-ribbon-glint 3.8s ease-in-out infinite;
+  will-change: opacity, transform;
+}
+
+@keyframes clubify-loader-trace {
+  0% {
+    stroke-dasharray: 0 100;
+    stroke-dashoffset: 0;
+  }
+  45% {
+    stroke-dasharray: 100 100;
+    stroke-dashoffset: 0;
+  }
+  85% {
+    stroke-dasharray: 100 100;
+    stroke-dashoffset: -100;
+  }
+  100% {
+    stroke-dasharray: 0 100;
+    stroke-dashoffset: -100;
+  }
+}
+
+@keyframes clubify-loader-tip {
+  0%, 20% {
+    stroke-dasharray: 0 100;
+    opacity: 0.2;
+  }
+  55% {
+    stroke-dasharray: 100 100;
+    opacity: 1;
+    filter: drop-shadow(0 0 6px rgba(139, 92, 246, 0.75));
+  }
+  90%, 100% {
+    stroke-dasharray: 100 100;
+    stroke-dashoffset: -100;
+    opacity: 0.15;
+  }
+}
+
+.clubify-loader-c {
+  stroke-dasharray: 100 100;
+  animation: clubify-loader-trace 1.8s cubic-bezier(0.65, 0, 0.35, 1) infinite;
+}
+
+.clubify-loader-inner {
+  stroke-dasharray: 100 100;
+  animation: clubify-loader-tip 1.8s cubic-bezier(0.65, 0, 0.35, 1) infinite;
+  animation-delay: 0.12s;
+}
+
+.clubify-loader-violet {
+  stroke-dasharray: 100 100;
+  animation: clubify-loader-tip 1.8s cubic-bezier(0.65, 0, 0.35, 1) infinite;
+  animation-delay: 0.22s;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-marquee,
+  .clubify-ribbon-glint,
+  .clubify-loader-c,
+  .clubify-loader-inner,
+  .clubify-loader-violet {
+    animation: none;
+  }
+}
+
+.dark input::placeholder,
+.dark textarea::placeholder {
+  color: #9ca3af;
+  opacity: 1;
+}
+
+.maplibregl-ctrl-attrib {
+  display: none !important;
+}
+
+/* Global Sleek Custom Scrollbars (Replaces bulky default Windows gray scrollbars) */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(139, 92, 246, 0.28) transparent;
+}
+
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(113, 113, 122, 0.28);
+  border-radius: 9999px;
+}
+
+.dark ::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.14);
+}
+
+::-webkit-scrollbar-thumb:hover,
+.dark ::-webkit-scrollbar-thumb:hover {
+  background: rgba(139, 92, 246, 0.65);
+}
+
+::-webkit-scrollbar-button {
+  display: none;
+  width: 0;
+  height: 0;
+}
+
+::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+/* Dark-aware native select fallback for any remaining form selects */
+.dark select {
+  color-scheme: dark;
+}
+
+/* Smooth GPU Shared-Element View Transitions (Discover <-> Venue Master-Detail) */
+::view-transition-group(venue-hero) {
+  animation-duration: 380ms;
+  animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+::view-transition-group(clubify-left-rail) {
+  animation-duration: 280ms;
+  animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+::view-transition-old(root) {
+  animation: clubify-vt-out 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+::view-transition-new(root) {
+  animation: clubify-vt-in 320ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes clubify-vt-out {
+  from { opacity: 1; }
+  to { opacity: 0; }
+}
+
+@keyframes clubify-vt-in {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes venue-sheet-enter {
+  from {
+    opacity: 0;
+    transform: translateX(-10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+.animate-venue-sheet {
+  animation: venue-sheet-enter 280ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes sheet-slide-up {
+  from {
+    opacity: 0;
+    transform: translateY(28px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-sheet-up {
+  animation: sheet-slide-up 280ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}

@@ -1,0 +1,17 @@
+node_modules/
+dist/
+.env
+*.db
+*.db-shm
+*.db-wal
+apps/api/data/*.db*
+apps/api/uploads/*
+!apps/api/uploads/.gitkeep
+apps/web/android/
+apps/web/ios/
+_legacy_laravel/
+.DS_Store
+
+.vercel/
+.env.local
+*.log

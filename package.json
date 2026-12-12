@@ -1,0 +1,22 @@
+{
+  "name": "clubify-monorepo",
+  "private": true,
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "dev": "concurrently -n API,WEB -c cyan,magenta \"npm run dev --workspace=@clubify/api\" \"npm run dev --workspace=@clubify/web\"",
+    "dev:api": "npm run dev --workspace=@clubify/api",
+    "dev:web": "npm run dev --workspace=@clubify/web",
+    "seed": "npm run seed --workspace=@clubify/api",
+    "build": "npm run build --workspace=@clubify/shared && npm run build --workspace=@clubify/api && npm run build --workspace=@clubify/web",
+    "typecheck": "npm run typecheck --workspace=@clubify/shared && npm run typecheck --workspace=@clubify/api && npm run typecheck --workspace=@clubify/web",
+    "test": "npm test --workspace=@clubify/api",
+    "cap:sync": "npm run build --workspace=@clubify/web && npm run cap:sync --workspace=@clubify/web"
+  },
+  "devDependencies": {
+    "concurrently": "^9.1.2",
+    "typescript": "^5.8.2"
+  }
+}
