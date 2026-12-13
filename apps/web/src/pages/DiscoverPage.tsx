@@ -221,6 +221,19 @@ export function DiscoverPage({
   const [hoveredVenueSlug, setHoveredVenueSlug] = useState<string | null>(null);
   const [routeTargetSlug, setRouteTargetSlug] = useState<string | null>(null);
   const [routeRequestTick, setRouteRequestTick] = useState(0);
+  const navReturnStateRef = useRef<{ view: 'grid' | 'split' | 'map'; venueSlug: string | null } | null>(null);
+
+  const handleExitNavRoute = () => {
+    setRouteTargetSlug(null);
+    const prev = navReturnStateRef.current;
+    navReturnStateRef.current = null;
+    if (prev) {
+      setWorkspaceView(prev.view);
+      if (prev.venueSlug) {
+        selectVenueInPlace(prev.venueSlug);
+      }
+    }
+  };
   const [reserveVenue, setReserveVenue] = useState<VenueListItemDTO | null>(null);
   const activeVenueSlug = searchParams.get('venue');
   const activeEventKey = searchParams.get('event');
@@ -1664,7 +1677,7 @@ export function DiscoverPage({
             cityLabel={city || undefined}
             leftInsetPx={mapLeftInsetPx}
             autoRouteTick={routeRequestTick}
-            onClearRoute={() => setRouteTargetSlug(null)}
+            onClearRoute={handleExitNavRoute}
             onSelectVenue={selectVenueInPlace}
             onSelectEvent={selectEventInPlace}
           />
@@ -2242,7 +2255,7 @@ export function DiscoverPage({
             activeVenueSlug={activeVenueSlug || routeTargetSlug || activeEventObj?.venueSlug || null}
             cityLabel={city || undefined}
             autoRouteTick={routeRequestTick}
-            onClearRoute={() => setRouteTargetSlug(null)}
+            onClearRoute={handleExitNavRoute}
             onSelectVenue={selectVenueInPlace}
             onSelectEvent={selectEventInPlace}
           />
@@ -2302,6 +2315,7 @@ export function DiscoverPage({
                 onClose={closeVenueSheet}
                 showMobileInlineMap={false}
                 onShowRoute={() => {
+                  navReturnStateRef.current = { view: workspaceView, venueSlug: sheetSlug };
                   setRouteTargetSlug(sheetSlug);
                   setRouteRequestTick((n) => n + 1);
                   if (workspaceView === 'grid') setWorkspaceView('split');
@@ -2347,6 +2361,7 @@ export function DiscoverPage({
                 setWorkspaceView('map');
               }}
               onShowRoute={() => {
+                navReturnStateRef.current = { view: workspaceView, venueSlug: sheetSlug };
                 setRouteTargetSlug(sheetSlug);
                 setRouteRequestTick((n) => n + 1);
                 closeVenueSheet();
@@ -2417,7 +2432,7 @@ export function DiscoverPage({
                 ) : (
                   <MapIcon className="w-3.5 h-3.5 shrink-0" />
                 )}
-                <span>{showMobileMap ? dc.viewCards : dc.showMap}</span>
+                <span>{showMobileMap ? dc.viewList : dc.showMap}</span>
               </button>
             </div>
           </div>

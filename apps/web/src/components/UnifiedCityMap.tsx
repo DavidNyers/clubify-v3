@@ -288,6 +288,7 @@ export function UnifiedCityMap({
   const [mapReadyTick, setMapReadyTick] = useState(0);
   const activeMarkerRef = useRef<maplibregl.Marker | null>(null);
   const userMarkerRef = useRef<maplibregl.Marker | null>(null);
+  const headingConeRef = useRef<HTMLDivElement | null>(null);
   const routeStartMarkerRef = useRef<maplibregl.Marker | null>(null);
   const onSelectVenueRef = useRef(onSelectVenue);
   const onSelectEventRef = useRef(onSelectEvent);
@@ -296,6 +297,7 @@ export function UnifiedCityMap({
   const lastCityKeyRef = useRef<string>('');
   const pendingFlyToUserRef = useRef(false);
   const lastRouteOriginRef = useRef<{ lat: number; lng: number } | null>(null);
+  const lastRerouteAtRef = useRef<number>(0);
 
   const [routeMode, setRouteMode] = useState<RouteMode | null>(null);
   const [routeInfo, setRouteInfo] = useState<RouteInfo | null>(null);
@@ -306,6 +308,9 @@ export function UnifiedCityMap({
     lng: number;
     heading: number | null;
   } | null>(null);
+  const [compassHeading, setCompassHeading] = useState<number | null>(null);
+  const compassHeadingRef = useRef<number | null>(null);
+  compassHeadingRef.current = compassHeading;
   const [followCamera, setFollowCamera] = useState(false);
   const [voiceEnabled, setVoiceEnabled] = useState(false);
   const [navVolume, setNavVolume] = useState<number>(() => {
@@ -342,10 +347,53 @@ export function UnifiedCityMap({
 
   // Effective GPS coordinates (prefer live watchPosition stream, fallback to context userCoords)
   const effectiveGps = useMemo(() => {
-    if (liveGps) return { lat: liveGps.lat, lng: liveGps.lng, heading: liveGps.heading, isGps: true };
-    if (userCoords?.isGps) return { lat: userCoords.lat, lng: userCoords.lng, heading: null, isGps: true };
+    const heading = compassHeading ?? liveGps?.heading ?? null;
+    if (liveGps) return { lat: liveGps.lat, lng: liveGps.lng, heading, isGps: true };
+    if (userCoords?.isGps) return { lat: userCoords.lat, lng: userCoords.lng, heading, isGps: true };
     return null;
-  }, [liveGps, userCoords]);
+  }, [liveGps, userCoords, compassHeading]);
+
+  // Request iOS 13+ compass permission on user gesture (Locate Me / Start Route)
+  const requestCompassPermission = useCallback(() => {
+    if (typeof window === 'undefined') return;
+    const DOE = window.DeviceOrientationEvent as unknown as {
+      requestPermission?: () => Promise<'granted' | 'denied'>;
+    };
+    if (DOE && typeof DOE.requestPermission === 'function') {
+      DOE.requestPermission().catch(() => {});
+    }
+  }, []);
+
+  // Listen to live hardware compass (iOS webkitCompassHeading + Android deviceorientationabsolute)
+  useEffect(() => {
+    if (compact || typeof window === 'undefined') return;
+
+    const handleOrientation = (ev: DeviceOrientationEvent) => {
+      const anyEv = ev as DeviceOrientationEvent & { webkitCompassHeading?: number };
+      let heading: number | null = null;
+      if (typeof anyEv.webkitCompassHeading === 'number' && !Number.isNaN(anyEv.webkitCompassHeading)) {
+        heading = anyEv.webkitCompassHeading;
+      } else if (typeof ev.alpha === 'number' && !Number.isNaN(ev.alpha)) {
+        // Android compass: alpha is counter-clockwise from North -> convert to clockwise bearing
+        heading = (360 - ev.alpha) % 360;
+      }
+      if (heading != null) {
+        setCompassHeading(heading);
+        if (headingConeRef.current && mapRef.current) {
+          const relDeg = heading - mapRef.current.getBearing();
+          headingConeRef.current.style.opacity = '1';
+          headingConeRef.current.style.transform = `rotate(${relDeg}deg)`;
+        }
+      }
+    };
+
+    window.addEventListener('deviceorientationabsolute', handleOrientation as EventListener, true);
+    window.addEventListener('deviceorientation', handleOrientation, true);
+    return () => {
+      window.removeEventListener('deviceorientationabsolute', handleOrientation as EventListener, true);
+      window.removeEventListener('deviceorientation', handleOrientation, true);
+    };
+  }, [compact]);
 
   // Keep lookup maps fresh for hover tooltips & click handlers
   useEffect(() => {
@@ -370,17 +418,32 @@ export function UnifiedCityMap({
     }
   }, [activeVenueSlug, autoRouteTick]);
 
-  // Resize MapLibre smoothly whenever entering/exiting mobile Fullscreen Navigation Mode
+  // Resize MapLibre smoothly & hide distracting club/bar pins/clusters during Navigation Mode
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
+    if (mapLoadedRef.current) {
+      const vis = isNavMode ? 'none' : 'visible';
+      for (const layerId of [
+        'cluster-halo',
+        'clusters',
+        'cluster-count',
+        'unclustered-point',
+        'unclustered-label',
+      ]) {
+        if (map.getLayer(layerId)) {
+          map.setLayoutProperty(layerId, 'visibility', vis);
+        }
+      }
+    }
     const id = window.setTimeout(() => map.resize(), 60);
     return () => window.clearTimeout(id);
-  }, [isNavMode]);
+  }, [isNavMode, mapReadyTick]);
 
-  // Live GPS watchPosition while in Navigation Mode (real-time position, auto-advancing turns & off-route rerouting!)
+  // Always-live GPS watchPosition whenever GPS was granted OR Navigation Mode is active!
+  const gpsActive = Boolean(isNavMode || userCoords?.isGps);
   useEffect(() => {
-    if (!isNavMode || typeof navigator === 'undefined' || !navigator.geolocation) {
+    if (compact || !gpsActive || typeof navigator === 'undefined' || !navigator.geolocation) {
       return;
     }
     const watchId = navigator.geolocation.watchPosition(
@@ -392,21 +455,44 @@ export function UnifiedCityMap({
         };
         setLiveGps(next);
 
-        // If we previously routed from city center (no GPS) and now got real GPS, immediately reroute from live GPS!
-        if (!lastRouteOriginRef.current || routeInfo?.fromCenter) {
-          setRerouteTick((n) => n + 1);
+        // Smoothly move existing MapLibre marker without destroying DOM
+        if (userMarkerRef.current) {
+          userMarkerRef.current.setLngLat([next.lng, next.lat]);
+        }
+
+        // In Navigation Mode: immediately switch from city-center to real GPS,
+        // or refresh route every ~45m / 12s so ETA & geometry stay 100% live!
+        if (isNavMode) {
+          const now = Date.now();
+          const movedFromOriginM = lastRouteOriginRef.current
+            ? haversineKm(
+                lastRouteOriginRef.current.lat,
+                lastRouteOriginRef.current.lng,
+                next.lat,
+                next.lng
+              ) * 1000
+            : 9999;
+
+          if (
+            !lastRouteOriginRef.current ||
+            routeInfo?.fromCenter ||
+            (movedFromOriginM > 45 && now - lastRerouteAtRef.current > 12_000)
+          ) {
+            lastRerouteAtRef.current = now;
+            setRerouteTick((n) => n + 1);
+          }
         }
       },
       () => {
-        // User denied GPS or unavailable — gracefully keep city-center route preview
+        // User denied GPS or unavailable — gracefully keep current view
       },
-      { enableHighAccuracy: true, maximumAge: 2500, timeout: 10000 }
+      { enableHighAccuracy: true, maximumAge: 1000, timeout: 10000 }
     );
 
     return () => {
       navigator.geolocation.clearWatch(watchId);
     };
-  }, [isNavMode, routeInfo?.fromCenter]);
+  }, [compact, gpsActive, isNavMode, routeInfo?.fromCenter]);
 
   // Auto-advance Turn-by-Turn step & camera follow as live GPS moves
   const lastSpokenStepRef = useRef<string>('');
@@ -812,6 +898,12 @@ export function UnifiedCityMap({
       });
       map.on('movestart', () => setHoveredPin(null));
       map.on('dragstart', () => setFollowCamera(false));
+      map.on('rotate', () => {
+        if (headingConeRef.current && compassHeadingRef.current != null) {
+          const relDeg = compassHeadingRef.current - map.getBearing();
+          headingConeRef.current.style.transform = `rotate(${relDeg}deg)`;
+        }
+      });
     });
 
     const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(() => map.resize()) : null;
@@ -840,24 +932,56 @@ export function UnifiedCityMap({
     if (src) src.setData(geojson);
   }, [geojson, compact]);
 
-  // 3. Pulsing User GPS Location Marker ("Du bist hier")
+  // 3. Pulsing User GPS Location Marker ("Du bist hier") + Live Directional Heading Cone
   useEffect(() => {
     const map = mapRef.current;
     if (!map || compact) return;
 
-    userMarkerRef.current?.remove();
-    userMarkerRef.current = null;
+    if (!effectiveGps) {
+      userMarkerRef.current?.remove();
+      userMarkerRef.current = null;
+      headingConeRef.current = null;
+      return;
+    }
 
-    if (effectiveGps) {
+    // Fast path: move existing marker smoothly without recreating DOM!
+    if (userMarkerRef.current) {
+      userMarkerRef.current.setLngLat([effectiveGps.lng, effectiveGps.lat]);
+    } else {
       const wrap = document.createElement('div');
       wrap.className = 'relative flex items-center justify-center pointer-events-none z-20';
+
+      // Directional Heading Cone (points in exact viewing/walking direction, rotated live!)
+      const cone = document.createElement('div');
+      cone.className = 'absolute w-24 h-24 flex items-start justify-center transition-opacity duration-300';
+      const initialHeading = effectiveGps.heading;
+      cone.style.opacity = initialHeading != null ? '1' : '0';
+      if (initialHeading != null) {
+        cone.style.transform = `rotate(${initialHeading - map.getBearing()}deg)`;
+      }
+      cone.innerHTML = `
+        <svg viewBox="0 0 96 96" class="w-24 h-24 overflow-visible">
+          <defs>
+            <radialGradient id="clubify-heading-beam" cx="50%" cy="50%" r="50%">
+              <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.65" />
+              <stop offset="60%" stop-color="#38bdf8" stop-opacity="0.22" />
+              <stop offset="100%" stop-color="#38bdf8" stop-opacity="0" />
+            </radialGradient>
+          </defs>
+          <path d="M48 48 L22 8 A46 46 0 0 1 74 8 Z" fill="url(#clubify-heading-beam)" />
+        </svg>
+      `;
+      headingConeRef.current = cone;
+
       const ping = document.createElement('span');
-      ping.className = 'absolute w-10 h-10 rounded-full bg-sky-400/35 animate-ping';
+      ping.className = 'absolute w-10 h-10 rounded-full bg-sky-400/30 animate-ping';
       const ring = document.createElement('span');
       ring.className = 'absolute w-6 h-6 rounded-full bg-sky-400/25';
       const dot = document.createElement('span');
       dot.className =
         'relative w-4 h-4 rounded-full bg-sky-400 border-2 border-white shadow-lg shadow-sky-500/70';
+
+      wrap.appendChild(cone);
       wrap.appendChild(ping);
       wrap.appendChild(ring);
       wrap.appendChild(dot);
@@ -865,21 +989,21 @@ export function UnifiedCityMap({
       userMarkerRef.current = new maplibregl.Marker({ element: wrap, anchor: 'center' })
         .setLngLat([effectiveGps.lng, effectiveGps.lat])
         .addTo(map);
-
-      if (pendingFlyToUserRef.current) {
-        pendingFlyToUserRef.current = false;
-        const canvasWidth = containerRef.current?.clientWidth || window.innerWidth;
-        const clampedLeft = Math.min(leftInsetPx, Math.max(0, Math.floor(canvasWidth * 0.68)));
-        map.flyTo({
-          center: [effectiveGps.lng, effectiveGps.lat],
-          zoom: 14.8,
-          padding: { top: 48, bottom: 48, left: clampedLeft + 28, right: 32 },
-          duration: 750,
-          essential: true,
-        });
-      }
     }
-  }, [effectiveGps, compact, leftInsetPx, mapReadyTick]);
+
+    if (pendingFlyToUserRef.current) {
+      pendingFlyToUserRef.current = false;
+      const canvasWidth = containerRef.current?.clientWidth || window.innerWidth;
+      const clampedLeft = Math.min(leftInsetPx, Math.max(0, Math.floor(canvasWidth * 0.68)));
+      map.flyTo({
+        center: [effectiveGps.lng, effectiveGps.lat],
+        zoom: 14.8,
+        padding: { top: 48, bottom: 48, left: clampedLeft + 28, right: 32 },
+        duration: 750,
+        essential: true,
+      });
+    }
+  }, [effectiveGps?.lat, effectiveGps?.lng, compact, leftInsetPx, mapReadyTick]);
 
   // 4. In-App Live Route (Real FOSSGIS OSRM Pedestrian & Car Profiles + Turn-by-Turn Steps)
   useEffect(() => {
@@ -950,15 +1074,10 @@ export function UnifiedCityMap({
     setActiveStepIdx(0);
 
     const fitRouteBounds = (coords: Array<[number, number]>) => {
-      const isMobile = window.innerWidth < 1024;
-      const canvasWidth = containerRef.current?.clientWidth || window.innerWidth;
-      const clampedLeft = isMobile ? 0 : Math.min(leftInsetPx, Math.max(0, Math.floor(canvasWidth * 0.68)));
       const bounds = new maplibregl.LngLatBounds();
       for (const c of coords) bounds.extend(c);
       map.fitBounds(bounds, {
-        padding: isMobile
-          ? { top: 130, bottom: 165, left: 40, right: 48 }
-          : { top: 110, bottom: 110, left: clampedLeft + 44, right: 64 },
+        padding: { top: 135, bottom: 165, left: 48, right: 56 },
         maxZoom: 16.2,
         duration: 650,
       });
@@ -1183,6 +1302,7 @@ export function UnifiedCityMap({
   }, [activeVenue, cityLabel, geojson, isEventsMode, compact, leftInsetPx, mapReadyTick, routeMode]);
 
   const handleLocateMe = () => {
+    requestCompassPermission();
     const map = mapRef.current;
     if (effectiveGps && map) {
       if (isNavMode) {
@@ -1259,6 +1379,16 @@ export function UnifiedCityMap({
   const currentStep = routeInfo?.steps?.[activeStepIdx] || null;
   const nextStep = routeInfo?.steps?.[activeStepIdx + 1] || null;
 
+  // Live distance countdown to upcoming maneuver when GPS is active
+  const liveStepDistanceM = useMemo(() => {
+    if (!currentStep) return 0;
+    if (liveGps && !routeInfo?.fromCenter && currentStep.type !== 'arrive') {
+      const targetLoc = nextStep?.location || currentStep.location;
+      return Math.round(haversineKm(liveGps.lat, liveGps.lng, targetLoc[1], targetLoc[0]) * 1000);
+    }
+    return currentStep.distanceM;
+  }, [currentStep, nextStep, liveGps, routeInfo?.fromCenter]);
+
   const tooltipStyle = useMemo(() => {
     if (!hoveredPin || !containerRef.current) return null;
     const w = containerRef.current.clientWidth;
@@ -1276,7 +1406,7 @@ export function UnifiedCityMap({
     <div
       className={
         isNavMode
-          ? 'fixed inset-0 z-[75] lg:relative lg:inset-auto lg:z-auto w-full h-full bg-[#07070D]'
+          ? 'fixed inset-0 z-[75] w-full h-full bg-[#07070D]'
           : 'relative w-full h-full bg-[#07070D]'
       }
     >
@@ -1284,30 +1414,23 @@ export function UnifiedCityMap({
 
       {!compact && (
         <>
-          {/* Top-Left Live Count Pill (Hidden in Mobile Navigation Mode so Turn-by-Turn banner gets full width!) */}
-          <div
-            style={{ left: `${leftInsetPx + 14}px` }}
-            className={`${
-              isNavMode ? 'hidden lg:inline-flex' : 'inline-flex'
-            } absolute top-3.5 z-10 px-3 py-1.5 rounded-full bg-zinc-950/85 backdrop-blur-xl border border-white/12 text-xs text-zinc-200 items-center gap-1.5 shadow-xl pointer-events-none transition-[left] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)]`}
-          >
-            <MapPin className="w-3.5 h-3.5 text-violet-400" />
-            <span className="font-semibold text-white">{cityLabel || t.homeExp.hero.cityAll}</span>
-            <span className="text-zinc-400">· {pointCount}</span>
-          </div>
+          {/* Top-Left Live Count Pill (Hidden in Fullscreen Navigation Mode!) */}
+          {!isNavMode && (
+            <div
+              style={{ left: `${leftInsetPx + 14}px` }}
+              className="inline-flex absolute top-3.5 z-10 px-3 py-1.5 rounded-full bg-zinc-950/85 backdrop-blur-xl border border-white/12 text-xs text-zinc-200 items-center gap-1.5 shadow-xl pointer-events-none transition-[left] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)]"
+            >
+              <MapPin className="w-3.5 h-3.5 text-violet-400" />
+              <span className="font-semibold text-white">{cityLabel || t.homeExp.hero.cityAll}</span>
+              <span className="text-zinc-400">· {pointCount}</span>
+            </div>
+          )}
 
           {/* ═══════════════════════════════════════════════════════════════════
-              TURN-BY-TURN LIVE NAVIGATION BANNER (Top Full-Width on Mobile, Centered on Desktop)
+              TURN-BY-TURN LIVE NAVIGATION BANNER (Fullscreen Top-Center on Mobile & Desktop)
              ═══════════════════════════════════════════════════════════════════ */}
           {isNavMode && (
-            <div
-              style={
-                leftInsetPx > 0 && typeof window !== 'undefined' && window.innerWidth >= 1024
-                  ? { left: `${leftInsetPx + 16}px` }
-                  : undefined
-              }
-              className="absolute top-[max(0.75rem,var(--safe-top))] inset-x-3 lg:inset-x-auto lg:right-16 lg:w-[400px] z-30 flex flex-col gap-1.5"
-            >
+            <div className="absolute top-[max(0.75rem,var(--safe-top))] inset-x-3 sm:inset-x-auto sm:left-1/2 sm:-translate-x-1/2 sm:w-[440px] z-30 flex flex-col gap-1.5">
               <button
                 type="button"
                 onClick={() => setStepsExpanded((v) => !v)}
@@ -1335,9 +1458,9 @@ export function UnifiedCityMap({
                   ) : currentStep ? (
                     <>
                       <div className="flex items-baseline gap-2">
-                        {currentStep.type !== 'arrive' && currentStep.distanceM > 0 && (
+                        {currentStep.type !== 'arrive' && liveStepDistanceM > 0 && (
                           <span className="text-lg font-extrabold text-white tracking-tight">
-                            {formatMeters(currentStep.distanceM)}
+                            {formatMeters(liveStepDistanceM)}
                           </span>
                         )}
                         {effectiveGps && (
@@ -1574,7 +1697,7 @@ export function UnifiedCityMap({
           {activeVenue?.lat != null && activeVenue?.lng != null && (
             <>
               {isNavMode ? (
-                <div className="absolute inset-x-3 bottom-[max(0.75rem,var(--safe-bottom))] lg:inset-x-auto lg:right-4 lg:bottom-4 lg:w-[400px] z-30 flex flex-col gap-2">
+                <div className="absolute inset-x-3 bottom-[max(0.75rem,var(--safe-bottom))] sm:inset-x-auto sm:left-1/2 sm:-translate-x-1/2 sm:w-[440px] sm:bottom-5 z-30 flex flex-col gap-2">
                   {/* Recenter Pill if user dragged away during live GPS follow */}
                   {effectiveGps && !followCamera && (
                     <button
@@ -1790,7 +1913,10 @@ export function UnifiedCityMap({
                 <div className="absolute bottom-[5.25rem] md:bottom-4 right-3.5 z-20 flex items-center gap-1.5">
                   <button
                     type="button"
-                    onClick={() => setRouteMode('foot')}
+                    onClick={() => {
+                      requestCompassPermission();
+                      setRouteMode('foot');
+                    }}
                     className="px-3.5 py-2 rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-xs font-semibold inline-flex items-center gap-1.5 shadow-2xl shadow-violet-600/35 transition-colors cursor-pointer"
                   >
                     <Navigation className="w-3.5 h-3.5" />
