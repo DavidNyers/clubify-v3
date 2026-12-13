@@ -4013,48 +4013,6 @@ export function UnifiedCityMap({
                           </div>
 
                           <div className="flex items-center gap-1.5 shrink-0">
-                            {routeInfo.transitLegs.length > 1 && (
-                              <div className="inline-flex items-center rounded-xl bg-white/[0.05] border border-white/10 overflow-hidden">
-                                <button
-                                  type="button"
-                                  disabled={activeStepIdx <= 0}
-                                  onClick={() => {
-                                    const nextIdx = Math.max(0, activeStepIdx - 1);
-                                    setActiveStepIdx(nextIdx);
-                                    const leg = routeInfo.transitLegs?.[nextIdx];
-                                    if (leg?.fromCoord) {
-                                      setFollowCamera(false);
-                                      mapRef.current?.easeTo({ center: leg.fromCoord, zoom: 15.6, duration: 450 });
-                                    }
-                                  }}
-                                  aria-label="Previous leg"
-                                  className="h-9 px-2 text-zinc-300 hover:text-white disabled:opacity-30 cursor-pointer disabled:cursor-default"
-                                >
-                                  <ArrowLeft className="w-3.5 h-3.5" />
-                                </button>
-                                <span className="text-[10px] font-bold text-zinc-300 tabular-nums px-1">
-                                  {Math.min(activeStepIdx + 1, routeInfo.transitLegs.length)}/{routeInfo.transitLegs.length}
-                                </span>
-                                <button
-                                  type="button"
-                                  disabled={activeStepIdx >= routeInfo.transitLegs.length - 1}
-                                  onClick={() => {
-                                    const nextIdx = Math.min(routeInfo.transitLegs!.length - 1, activeStepIdx + 1);
-                                    setActiveStepIdx(nextIdx);
-                                    const leg = routeInfo.transitLegs?.[nextIdx];
-                                    if (leg?.fromCoord) {
-                                      setFollowCamera(false);
-                                      mapRef.current?.easeTo({ center: leg.fromCoord, zoom: 15.6, duration: 450 });
-                                    }
-                                  }}
-                                  aria-label="Next leg"
-                                  className="h-9 px-2 text-zinc-300 hover:text-white disabled:opacity-30 cursor-pointer disabled:cursor-default"
-                                >
-                                  <ArrowLeft className="w-3.5 h-3.5 rotate-180" />
-                                </button>
-                              </div>
-                            )}
-
                             <button
                               type="button"
                               onClick={handleStopLiveNavigation}
@@ -4064,6 +4022,62 @@ export function UnifiedCityMap({
                               {tp('Beenden')}
                             </button>
                           </div>
+                        </div>
+
+                        {/* Interactive Clubify Step Progress Rail (tap any leg directly — zero generic arrows!) */}
+                        <div className="shrink-0 flex items-center gap-1.5 overflow-x-auto pb-0.5 pt-1 border-t border-white/10 scrollbar-none">
+                          {routeInfo.transitLegs.map((leg, idx) => {
+                            const isActiveLeg = idx === activeStepIdx;
+                            const isPastLeg = idx < activeStepIdx;
+                            return (
+                              <div key={`rail-${leg.id}-${idx}`} className="inline-flex items-center gap-1.5 shrink-0">
+                                {idx > 0 && (
+                                  <span
+                                    className={`w-2.5 h-[1.5px] rounded-full ${
+                                      isPastLeg ? 'bg-violet-500/60' : 'bg-white/15'
+                                    }`}
+                                  />
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setActiveStepIdx(idx);
+                                    if (leg.fromCoord) {
+                                      setFollowCamera(false);
+                                      mapRef.current?.easeTo({
+                                        center: leg.fromCoord,
+                                        zoom: 15.6,
+                                        duration: 450,
+                                      });
+                                    }
+                                  }}
+                                  className={`px-2 py-1 rounded-lg text-[11px] font-bold inline-flex items-center gap-1.5 transition-all cursor-pointer ${
+                                    leg.mode === 'WALK'
+                                      ? isActiveLeg
+                                        ? 'bg-violet-600/30 text-white border border-violet-400/60 shadow-[0_0_12px_rgba(139,92,246,0.35)]'
+                                        : isPastLeg
+                                          ? 'bg-white/[0.03] text-zinc-500 border border-white/5'
+                                          : 'bg-white/[0.06] text-zinc-200 border border-white/10 hover:bg-white/[0.12]'
+                                      : isActiveLeg
+                                        ? 'text-white ring-2 ring-violet-400/80 shadow-[0_0_14px_rgba(139,92,246,0.45)] scale-[1.03]'
+                                        : isPastLeg
+                                          ? 'text-white/55 opacity-55 hover:opacity-90'
+                                          : 'text-white opacity-95 hover:opacity-100'
+                                  }`}
+                                  style={leg.mode !== 'WALK' ? { backgroundColor: leg.color } : undefined}
+                                >
+                                  {leg.mode === 'WALK' ? (
+                                    <>
+                                      <Footprints className="w-3 h-3 text-violet-400" />
+                                      <span>{leg.durationMin}m</span>
+                                    </>
+                                  ) : (
+                                    <span>{leg.routeName}</span>
+                                  )}
+                                </button>
+                              </div>
+                            );
+                          })}
                         </div>
 
                         {/* Pull up for full transit route timeline (stays slim in peek mode!) */}
