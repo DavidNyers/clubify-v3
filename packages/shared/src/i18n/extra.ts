@@ -1831,6 +1831,9 @@ const CLUBIFY_PHRASES: Record<string, Record<Exclude<Language, 'de'>, string>> =
   'Angekommen!': { en: 'You have arrived!', es: '¡Has llegado!', it: 'Sei arrivato!', fr: 'Vous êtes arrivé !' },
   'QR-Pass öffnen': { en: 'Open QR Pass', es: 'Abrir pase QR', it: 'Apri pass QR', fr: 'Ouvrir pass QR' },
   'Promo-Code kopiert!': { en: 'Promo code copied!', es: '¡Código promo copiado!', it: 'Codice promo copiato!', fr: 'Code promo copié !' },
+  'Suche GPS-Signal...': { en: 'Searching for GPS signal...', es: 'Buscando señal GPS...', it: 'Ricerca segnale GPS...', fr: 'Recherche du signal GPS...' },
+  'Standort nicht freigegeben': { en: 'Location access denied', es: 'Ubicación no permitida', it: 'Posizione non autorizzata', fr: 'Localisation refusée' },
+  'Ab Zentrum planen': { en: 'Plan from city center', es: 'Calcular desde el centro', it: 'Calcola dal centro', fr: 'Calculer depuis le centre' },
 };
 
 const DYNAMIC_PREFIX_REPLACEMENTS: Array<[string, Record<Exclude<Language, 'de'>, string>]> = [

@@ -362,26 +362,70 @@ function mapValhallaManeuver(vType: number): { type: string; modifier: string } 
   return { type: 'depart', modifier: 'straight' };
 }
 
-function getLaneGuidance(step: NavStep | null): Array<{ dir: 'left' | 'straight' | 'right'; active: boolean }> | null {
+function parseOsmTurnLanes(
+  turnLanesRaw: string | undefined,
+  lanesCountRaw: string | undefined,
+  step: NavStep | null
+): Array<{ dir: 'left' | 'straight' | 'right'; active: boolean }> | null {
   if (!step || step.type === 'arrive' || step.type === 'depart') return null;
+
+  // 1. Prefer REAL OpenStreetMap turn:lanes data (e.g. "left|through|through;right")
+  if (turnLanesRaw && turnLanesRaw.includes('|')) {
+    const parts = turnLanesRaw.split('|').slice(0, 5);
+    if (parts.length >= 2) {
+      const wantLeft = step.modifier.includes('left');
+      const wantRight = step.modifier.includes('right');
+      return parts.map((raw) => {
+        const p = raw.toLowerCase();
+        const hasLeft = p.includes('left');
+        const hasRight = p.includes('right');
+        const dir: 'left' | 'straight' | 'right' =
+          wantLeft && hasLeft
+            ? 'left'
+            : wantRight && hasRight
+              ? 'right'
+              : hasLeft && !p.includes('through')
+                ? 'left'
+                : hasRight && !p.includes('through')
+                  ? 'right'
+                  : 'straight';
+        const active = wantLeft
+          ? hasLeft
+          : wantRight
+            ? hasRight
+            : p.includes('through') || p === '' || p === 'none';
+        return { dir, active };
+      });
+    }
+  }
+
+  // 2. Only show lane guidance if OSM confirms >= 2 lanes OR it's a real highway exit!
+  const laneCount = Number(lanesCountRaw);
+  const effectiveCount =
+    Number.isFinite(laneCount) && laneCount >= 2
+      ? Math.min(4, Math.round(laneCount))
+      : step.exitBadge
+        ? 2
+        : 0;
+
+  if (effectiveCount < 2) return null;
+
   if (step.modifier.includes('left')) {
-    return [
-      { dir: 'left', active: true },
-      { dir: 'straight', active: false },
-      { dir: 'straight', active: false },
-    ];
+    return Array.from({ length: effectiveCount }, (_, i) => ({
+      dir: i === 0 ? ('left' as const) : ('straight' as const),
+      active: i === 0,
+    }));
   }
   if (step.modifier.includes('right')) {
-    return [
-      { dir: 'straight', active: false },
-      { dir: 'straight', active: false },
-      { dir: 'right', active: true },
-    ];
+    return Array.from({ length: effectiveCount }, (_, i) => ({
+      dir: i === effectiveCount - 1 ? ('right' as const) : ('straight' as const),
+      active: i === effectiveCount - 1,
+    }));
   }
-  return [
-    { dir: 'straight', active: true },
-    { dir: 'straight', active: true },
-  ];
+  return Array.from({ length: effectiveCount }, () => ({
+    dir: 'straight' as const,
+    active: true,
+  }));
 }
 
 function getManeuverLabel(step: NavStep, tp: (s: string) => string): string {
@@ -501,6 +545,12 @@ export function UnifiedCityMap({
     speedKmh: number;
   } | null>(null);
   const [speedLimitKmh, setSpeedLimitKmh] = useState<number | null>(null);
+  const [roadLanesInfo, setRoadLanesInfo] = useState<{
+    turnLanes?: string;
+    lanes?: string;
+  } | null>(null);
+  const [gpsStatus, setGpsStatus] = useState<'searching' | 'ready' | 'denied'>('searching');
+  const [allowCenterFallback, setAllowCenterFallback] = useState(false);
   const lastSpeedLimitQueryRef = useRef<{ lat: number; lng: number; at: number } | null>(null);
   const [compassHeading, setCompassHeading] = useState<number | null>(null);
   const compassHeadingRef = useRef<number | null>(null);
@@ -720,8 +770,11 @@ export function UnifiedCityMap({
     if (compact || !gpsActive || typeof navigator === 'undefined' || !navigator.geolocation) {
       return;
     }
+    if (!effectiveGps) setGpsStatus('searching');
+
     const watchId = navigator.geolocation.watchPosition(
       (pos) => {
+        setGpsStatus('ready');
         const rawSpeedMs = pos.coords.speed;
         const speedKmh =
           typeof rawSpeedMs === 'number' && Number.isFinite(rawSpeedMs) && rawSpeedMs > 0.4
@@ -763,8 +816,10 @@ export function UnifiedCityMap({
           }
         }
       },
-      () => {
-        // User denied GPS or unavailable — gracefully keep current view
+      (err) => {
+        if (err?.code === 1) {
+          setGpsStatus('denied');
+        }
       },
       { enableHighAccuracy: true, maximumAge: 1000, timeout: 10000 }
     );
@@ -774,10 +829,13 @@ export function UnifiedCityMap({
     };
   }, [compact, gpsActive, isNavMode, routeInfo?.fromCenter]);
 
-  // Live OpenStreetMap Speed Limit (maxspeed) lookup while in Driving Navigation Mode
+  // Live OpenStreetMap Speed Limit (maxspeed) & Real Lane Count / turn:lanes lookup while Driving
   useEffect(() => {
     if (!isNavMode || routeMode !== 'driving' || !effectiveGps) {
-      if (routeMode !== 'driving') setSpeedLimitKmh(null);
+      if (routeMode !== 'driving') {
+        setSpeedLimitKmh(null);
+        setRoadLanesInfo(null);
+      }
       return;
     }
     const now = Date.now();
@@ -793,7 +851,7 @@ export function UnifiedCityMap({
 
     const controller = new AbortController();
     const timeoutId = window.setTimeout(() => controller.abort(), 4500);
-    const query = `[out:json][timeout:4];way(around:35,${effectiveGps.lat},${effectiveGps.lng})["highway"]["maxspeed"];out tags 1;`;
+    const query = `[out:json][timeout:4];way(around:30,${effectiveGps.lat},${effectiveGps.lng})["highway"];out tags 3;`;
 
     fetch('https://overpass-api.de/api/interpreter', {
       method: 'POST',
@@ -803,8 +861,20 @@ export function UnifiedCityMap({
     })
       .then((r) => (r.ok ? r.json() : null))
       .then((data) => {
-        const parsed = parseOsmMaxSpeed(data?.elements?.[0]?.tags?.maxspeed);
+        const els: any[] = data?.elements || [];
+        const withSpeed = els.find((e) => e.tags?.maxspeed);
+        const parsed = parseOsmMaxSpeed(withSpeed?.tags?.maxspeed);
         if (parsed != null) setSpeedLimitKmh(parsed);
+
+        const withLanes = els.find((e) => e.tags?.['turn:lanes'] || e.tags?.['turn:lanes:forward'] || e.tags?.lanes);
+        if (withLanes?.tags) {
+          setRoadLanesInfo({
+            turnLanes: withLanes.tags['turn:lanes:forward'] || withLanes.tags['turn:lanes'],
+            lanes: withLanes.tags['lanes:forward'] || withLanes.tags.lanes,
+          });
+        } else {
+          setRoadLanesInfo(null);
+        }
       })
       .catch(() => {
         // Silently ignore Overpass timeouts / rate limits
@@ -1459,6 +1529,14 @@ export function UnifiedCityMap({
       Boolean(effectiveGps) &&
       haversineKm(effectiveGps!.lat, effectiveGps!.lng, activeVenue.lat, activeVenue.lng) <= 120;
 
+    // Never silently draw a fake city-center route while waiting for GPS — wait for real GPS unless user explicitly chose center preview!
+    if (!useGps && !allowCenterFallback) {
+      src?.setData(EMPTY_FC);
+      (map.getSource(ROUTE_NEXT_SOURCE_ID) as maplibregl.GeoJSONSource | undefined)?.setData(EMPTY_FC);
+      setRouteInfo(null);
+      return;
+    }
+
     let startLat = useGps ? effectiveGps!.lat : cityCenter.lat;
     let startLng = useGps ? effectiveGps!.lng : cityCenter.lng;
 
@@ -1674,7 +1752,7 @@ export function UnifiedCityMap({
       controller.abort();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [routeMode, activeVenue, compact, leftInsetPx, fallbackCoords, mapReadyTick, rerouteTick]);
+  }, [routeMode, activeVenue, compact, leftInsetPx, fallbackCoords, mapReadyTick, rerouteTick, allowCenterFallback]);
 
   // 5. Active venue pulsing beacon marker (always crisp on top!)
   useEffect(() => {
@@ -1946,6 +2024,7 @@ export function UnifiedCityMap({
     setVoiceEnabled(false);
     setAudioMenuOpen(false);
     setRideMenuOpen(false);
+    setAllowCenterFallback(false);
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
       window.speechSynthesis.cancel();
     }
@@ -2165,7 +2244,25 @@ export function UnifiedCityMap({
                   </div>
 
                   <div className="min-w-0 flex-1">
-                    {routeInfo?.loading && !currentStep ? (
+                    {!effectiveGps && !allowCenterFallback ? (
+                      <div className="space-y-1">
+                        <div className="text-sm font-semibold text-zinc-100 inline-flex items-center gap-2">
+                          {gpsStatus === 'denied' ? (
+                            tp('Standort nicht freigegeben')
+                          ) : (
+                            <>
+                              <Loader2 className="w-4 h-4 animate-spin text-sky-400 shrink-0" />
+                              {tp('Suche GPS-Signal...')}
+                            </>
+                          )}
+                        </div>
+                        {gpsStatus === 'denied' && (
+                          <div className="text-[11px] text-zinc-400">
+                            {activeVenue.name}
+                          </div>
+                        )}
+                      </div>
+                    ) : routeInfo?.loading && !currentStep ? (
                       <div className="text-sm font-semibold text-zinc-200">
                         {tp('Route wird berechnet...')}
                       </div>
@@ -2206,12 +2303,16 @@ export function UnifiedCityMap({
                   )}
                 </div>
 
-                {/* Lane Guidance Bar (Driving Mode when approaching a turn or highway exit!) */}
+                {/* Real OpenStreetMap Lane Guidance Bar (ONLY shown on multi-lane roads / highway exits!) */}
                 {routeMode === 'driving' &&
                   currentStep &&
                   liveStepDistanceM <= 800 &&
                   (() => {
-                    const lanes = getLaneGuidance(currentStep);
+                    const lanes = parseOsmTurnLanes(
+                      roadLanesInfo?.turnLanes,
+                      roadLanesInfo?.lanes,
+                      currentStep
+                    );
                     if (!lanes) return null;
                     return (
                       <div className="px-3 py-2 bg-violet-950/55 border-t border-white/10 flex items-center justify-center gap-4">
@@ -2590,28 +2691,55 @@ export function UnifiedCityMap({
                     {/* Top Row: ETA, Distance & Exit Button (Zero flicker while switching modes!) */}
                     <div className="flex items-center justify-between gap-2">
                       <div className="min-w-0">
-                        <div
-                          className={`flex items-baseline gap-2 transition-opacity duration-200 ${
-                            routeInfo?.loading ? 'opacity-60' : 'opacity-100'
-                          }`}
-                        >
-                          <span className="text-xl font-extrabold text-white tracking-tight inline-flex items-center gap-1.5">
-                            {routeInfo && routeInfo.durationMin > 0 ? `${routeInfo.durationMin} min` : '…'}
-                            {routeInfo?.loading && (
-                              <Loader2 className="w-3.5 h-3.5 animate-spin text-violet-400" />
-                            )}
-                          </span>
-                          {routeInfo && routeInfo.distanceKm > 0 && (
-                            <span className="text-xs font-medium text-zinc-400">
-                              {routeInfo.distanceKm.toFixed(1).replace('.', ',')} km
-                              {arrivalTimeLabel ? ` · ${tp('Ankunft')} ${arrivalTimeLabel}` : ''}
-                            </span>
-                          )}
-                        </div>
-                        <div className="text-xs text-zinc-400 truncate">
-                          {activeVenue.name}
-                          {routeInfo?.fromCenter ? ` · ${tp('ab Zentrum')}` : ''}
-                        </div>
+                        {!effectiveGps && !allowCenterFallback ? (
+                          <div className="space-y-1">
+                            <div className="text-sm font-bold text-white inline-flex items-center gap-2">
+                              {gpsStatus === 'denied' ? (
+                                tp('Standort nicht freigegeben')
+                              ) : (
+                                <>
+                                  <Loader2 className="w-4 h-4 animate-spin text-sky-400 shrink-0" />
+                                  {tp('Suche GPS-Signal...')}
+                                </>
+                              )}
+                            </div>
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <span className="text-xs text-zinc-400 truncate">{activeVenue.name}</span>
+                              <button
+                                type="button"
+                                onClick={() => setAllowCenterFallback(true)}
+                                className="text-[11px] font-semibold text-violet-400 hover:text-violet-300 underline underline-offset-2 cursor-pointer"
+                              >
+                                {tp('Ab Zentrum planen')}
+                              </button>
+                            </div>
+                          </div>
+                        ) : (
+                          <>
+                            <div
+                              className={`flex items-baseline gap-2 transition-opacity duration-200 ${
+                                routeInfo?.loading ? 'opacity-60' : 'opacity-100'
+                              }`}
+                            >
+                              <span className="text-xl font-extrabold text-white tracking-tight inline-flex items-center gap-1.5">
+                                {routeInfo && routeInfo.durationMin > 0 ? `${routeInfo.durationMin} min` : '…'}
+                                {routeInfo?.loading && (
+                                  <Loader2 className="w-3.5 h-3.5 animate-spin text-violet-400" />
+                                )}
+                              </span>
+                              {routeInfo && routeInfo.distanceKm > 0 && (
+                                <span className="text-xs font-medium text-zinc-400">
+                                  {routeInfo.distanceKm.toFixed(1).replace('.', ',')} km
+                                  {arrivalTimeLabel ? ` · ${tp('Ankunft')} ${arrivalTimeLabel}` : ''}
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-xs text-zinc-400 truncate">
+                              {activeVenue.name}
+                              {routeInfo?.fromCenter ? ` · ${tp('ab Zentrum')}` : ''}
+                            </div>
+                          </>
+                        )}
                       </div>
 
                       <button
