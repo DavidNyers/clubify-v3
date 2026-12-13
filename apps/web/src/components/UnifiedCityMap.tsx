@@ -456,6 +456,8 @@ export function UnifiedCityMap({
     if (autoRouteTick > 0 && autoRouteTick !== lastAutoRouteTickRef.current && activeVenueSlug) {
       lastAutoRouteTickRef.current = autoRouteTick;
       setRouteMode('foot');
+      setFollowCamera(true);
+      setIs3D(true);
       setStepsExpanded(false);
       return;
     }
@@ -562,14 +564,15 @@ export function UnifiedCityMap({
       setActiveStepIdx(nextIdx);
     }
 
-    // 3D Follow Camera when active
+    // 3D Follow Camera when active: always keep user centered cleanly in lower third!
     if (followCamera && mapRef.current) {
       mapRef.current.easeTo({
         center: [liveGps.lng, liveGps.lat],
         zoom: routeMode === 'foot' ? 17.2 : 16.4,
         pitch: 52,
-        bearing: liveGps.heading != null ? liveGps.heading : mapRef.current.getBearing(),
-        duration: 600,
+        padding: { top: 150, bottom: 200, left: 20, right: 20 },
+        bearing: compassHeadingRef.current ?? liveGps.heading ?? mapRef.current.getBearing(),
+        duration: 550,
       });
     }
   }, [isNavMode, liveGps, routeInfo?.steps, activeStepIdx, followCamera, routeMode]);
@@ -1180,27 +1183,17 @@ export function UnifiedCityMap({
           fromCenter: !useGps,
           steps: parsedSteps,
         });
-        if (followCamera) {
-          // Stay locked onto live user GPS in 3D heading-up perspective!
-          if (effectiveGps) {
-            map.easeTo({
-              center: [effectiveGps.lng, effectiveGps.lat],
-              zoom: routeMode === 'foot' ? 17.2 : 16.4,
-              pitch: 52,
-              bearing: effectiveGps.heading ?? map.getBearing(),
-              duration: 500,
-            });
-          }
-        } else if (useGps && typeof window !== 'undefined' && window.innerWidth < 1024) {
-          // On Mobile with live GPS: auto-engage 3D Heading-Up Follow Mode immediately!
+        if (useGps && effectiveGps) {
+          // Immediately lock onto the user's OWN GPS position in 3D heading-up perspective!
           setFollowCamera(true);
           setIs3D(true);
           map.easeTo({
-            center: [startLng, startLat],
+            center: [effectiveGps.lng, effectiveGps.lat],
             zoom: routeMode === 'foot' ? 17.2 : 16.4,
             pitch: 52,
-            bearing: effectiveGps?.heading ?? 0,
-            duration: 650,
+            padding: { top: 150, bottom: 200, left: 20, right: 20 },
+            bearing: compassHeadingRef.current ?? effectiveGps.heading ?? map.getBearing(),
+            duration: 600,
           });
         } else {
           fitRouteBounds(route.geometry.coordinates);
@@ -1383,8 +1376,9 @@ export function UnifiedCityMap({
           center: [effectiveGps.lng, effectiveGps.lat],
           zoom: routeMode === 'foot' ? 17.2 : 16.4,
           pitch: 52,
-          bearing: effectiveGps.heading ?? 0,
-          duration: 650,
+          padding: { top: 150, bottom: 200, left: 20, right: 20 },
+          bearing: compassHeadingRef.current ?? effectiveGps.heading ?? 0,
+          duration: 600,
         });
       } else {
         // Toggle live Heading-Up follow on regular map when tapping 🎯 while already on GPS
@@ -1992,6 +1986,8 @@ export function UnifiedCityMap({
                     type="button"
                     onClick={() => {
                       requestCompassPermission();
+                      setFollowCamera(true);
+                      setIs3D(true);
                       setRouteMode('foot');
                     }}
                     className="px-3.5 py-2 rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-xs font-semibold inline-flex items-center gap-1.5 shadow-2xl shadow-violet-600/35 transition-colors cursor-pointer"

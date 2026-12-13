@@ -680,6 +680,16 @@ export function DiscoverPage({
   const activeCityLabel = city ? L(city) : t.homeExp.hero.cityAll;
 
   // ── 1. Refined Editorial Promoted Spotlight Banner (60/30/10 Obsidian + Violet + Warm Gold) ──
+  const isPartnerUser = Boolean(
+    user && ['admin', 'club_owner', 'bar_owner', 'event_manager'].includes(user.role)
+  );
+  const partnerBoostUrl =
+    user?.role === 'bar_owner'
+      ? '/dashboard/bar-owner/alliance'
+      : user?.role === 'admin'
+        ? '/dashboard/admin'
+        : '/dashboard/club-owner/alliance';
+
   const renderPromotedVenueBanner = (v: VenueListItemDTO) => {
     const desc = pickLocalized(v.description, v.translations, 'description', language);
     const crowdLabel = t.ui.crowd[v.crowdLevel];
@@ -694,13 +704,17 @@ export function DiscoverPage({
       <div
         key={`promo-${v.id}`}
         data-venue-card={v.slug}
+        onClick={(e) => {
+          if ((e.target as HTMLElement).closest('button, a')) return;
+          selectVenueInPlace(v.slug);
+        }}
         onTouchStart={() => prefetchVenue(v.slug)}
         onMouseEnter={() => {
           prefetchVenue(v.slug);
           setHoveredVenueSlug(v.slug);
         }}
         onMouseLeave={() => setHoveredVenueSlug((cur) => (cur === v.slug ? null : cur))}
-        className="group flex flex-col sm:flex-row rounded-2xl overflow-hidden bg-white dark:bg-[#0F0F16] border border-violet-500/25 hover:border-violet-400/50 shadow-sm shadow-violet-950/10 transition-colors"
+        className="group flex flex-col sm:flex-row rounded-2xl overflow-hidden bg-white dark:bg-[#0F0F16] border border-violet-500/25 hover:border-violet-400/50 shadow-sm shadow-violet-950/10 transition-colors select-none cursor-pointer"
       >
         {/* Clean Photo Left */}
         <Link
@@ -834,13 +848,14 @@ export function DiscoverPage({
             <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
               <button
                 type="button"
-                onClick={() => {
+                onClick={(e) => {
+                  e.stopPropagation();
                   hapticTap('light');
                   setReserveVenue(v);
                 }}
                 className="px-2.5 sm:px-3 py-1.5 rounded-lg border border-black/12 dark:border-white/12 hover:bg-black/[0.04] dark:hover:bg-white/[0.06] text-xs font-medium text-zinc-800 dark:text-zinc-200 transition-colors cursor-pointer"
               >
-                {dc.reserveTable}
+                {t.venues.reserveTable}
               </button>
               <Link
                 to={`/venues/${v.slug}`}
@@ -872,13 +887,17 @@ export function DiscoverPage({
       <div
         key={v.id}
         data-venue-card={v.slug}
+        onClick={(e) => {
+          if ((e.target as HTMLElement).closest('button, a')) return;
+          selectVenueInPlace(v.slug);
+        }}
         onTouchStart={() => prefetchVenue(v.slug)}
         onMouseEnter={() => {
           prefetchVenue(v.slug);
           setHoveredVenueSlug(v.slug);
         }}
         onMouseLeave={() => setHoveredVenueSlug((cur) => (cur === v.slug ? null : cur))}
-        className="group flex flex-col rounded-2xl overflow-hidden bg-white dark:bg-[#0F0F16] border border-black/8 dark:border-white/[0.08] hover:border-violet-500/35 transition-all duration-200"
+        className="group flex flex-col rounded-2xl overflow-hidden bg-white dark:bg-[#0F0F16] border border-black/8 dark:border-white/[0.08] hover:border-violet-500/35 transition-all duration-200 select-none cursor-pointer"
       >
         {/* Clean Uncluttered Photo Header (144px mobile / 160px desktop) */}
         <div className="relative h-36 sm:h-40 w-full overflow-hidden bg-zinc-900 shrink-0">
@@ -1025,12 +1044,17 @@ export function DiscoverPage({
             </div>
 
             <div className="flex items-center gap-2">
-              <Link
-                to={`/venues/${v.slug}?tab=tables`}
-                className="flex-1 py-1.5 rounded-lg border border-black/12 dark:border-white/12 hover:bg-black/[0.04] dark:hover:bg-white/[0.06] text-center text-xs font-medium text-zinc-800 dark:text-zinc-200 transition-colors"
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  hapticTap('light');
+                  setReserveVenue(v);
+                }}
+                className="flex-1 py-1.5 rounded-lg border border-black/12 dark:border-white/12 hover:bg-black/[0.04] dark:hover:bg-white/[0.06] text-center text-xs font-medium text-zinc-800 dark:text-zinc-200 transition-colors cursor-pointer"
               >
-                {dc.reserveTable}
-              </Link>
+                {t.venues.reserveTable}
+              </button>
               <Link
                 to={`/venues/${v.slug}`}
                 onClick={(e) => openVenue(e, v.slug)}
@@ -2085,12 +2109,14 @@ export function DiscoverPage({
                       <h2 className="font-display font-semibold text-xs uppercase tracking-widest text-violet-400 truncate">
                         {dc.promotedSpotlight} · {activeCityLabel}
                       </h2>
-                      <Link
-                        to="/dashboard/club-owner/alliance"
-                        className="text-[11px] font-medium text-zinc-500 hover:text-violet-400 transition-colors shrink-0 whitespace-nowrap"
-                      >
-                        {dc.promoteYourVenue} →
-                      </Link>
+                      {isPartnerUser && (
+                        <Link
+                          to={partnerBoostUrl}
+                          className="text-[11px] font-medium text-zinc-500 hover:text-violet-400 transition-colors shrink-0 whitespace-nowrap"
+                        >
+                          {dc.promoteYourVenue} →
+                        </Link>
+                      )}
                     </div>
                     <div
                       className={`grid gap-3.5 ${
@@ -2240,12 +2266,14 @@ export function DiscoverPage({
                       <h2 className="font-display font-semibold text-xs uppercase tracking-widest text-violet-400 truncate">
                         {dc.promotedSpotlight} · {activeCityLabel}
                       </h2>
-                      <Link
-                        to="/dashboard/club-owner/alliance"
-                        className="text-[11px] font-medium text-zinc-500 hover:text-violet-400 transition-colors shrink-0 whitespace-nowrap"
-                      >
-                        {dc.promoteYourVenue} →
-                      </Link>
+                      {isPartnerUser && (
+                        <Link
+                          to={partnerBoostUrl}
+                          className="text-[11px] font-medium text-zinc-500 hover:text-violet-400 transition-colors shrink-0 whitespace-nowrap"
+                        >
+                          {dc.promoteYourVenue} →
+                        </Link>
+                      )}
                     </div>
                     <div
                       className={`grid gap-3.5 ${

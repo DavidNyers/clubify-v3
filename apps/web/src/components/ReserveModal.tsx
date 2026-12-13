@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { QRCodeSVG } from 'qrcode.react';
@@ -272,7 +272,32 @@ export function ReserveModal({
     },
   });
 
+  const [dragY, setDragY] = useState(0);
+  const dragStartYRef = useRef<number | null>(null);
+
   if (!open || !venueSlug) return null;
+
+  const handleSheetTouchStart = (e: React.TouchEvent) => {
+    dragStartYRef.current = e.touches[0].clientY;
+  };
+
+  const handleSheetTouchMove = (e: React.TouchEvent) => {
+    if (dragStartYRef.current == null) return;
+    const dy = e.touches[0].clientY - dragStartYRef.current;
+    if (dy > 0) setDragY(dy);
+  };
+
+  const handleSheetTouchEnd = () => {
+    if (dragY > 85) {
+      hapticTap('light');
+      setDragY(0);
+      dragStartYRef.current = null;
+      onClose();
+      return;
+    }
+    setDragY(0);
+    dragStartYRef.current = null;
+  };
 
   return (
     <div className="fixed inset-0 z-[80] flex items-end sm:items-center justify-center sm:p-4">
@@ -283,9 +308,30 @@ export function ReserveModal({
         className="fixed inset-0 bg-black/70 backdrop-blur-sm cursor-pointer"
       />
 
-      <div className="relative z-10 w-full sm:max-w-2xl max-h-[90vh] flex flex-col rounded-t-3xl sm:rounded-3xl bg-white dark:bg-[#0D0D16] border border-black/10 dark:border-white/12 shadow-2xl overflow-hidden pb-[var(--safe-bottom)] sm:pb-0">
-        {/* Header */}
-        <div className="px-5 py-4 border-b border-black/8 dark:border-white/[0.08] flex items-center justify-between gap-3 shrink-0">
+      <div
+        style={{
+          transform: dragY > 0 ? `translateY(${dragY}px)` : undefined,
+          transition: dragY > 0 ? 'none' : 'transform 220ms cubic-bezier(0.22,1,0.36,1)',
+        }}
+        className="relative z-10 w-full sm:max-w-2xl max-h-[90vh] flex flex-col rounded-t-3xl sm:rounded-3xl bg-white dark:bg-[#0D0D16] border border-black/10 dark:border-white/12 shadow-2xl overflow-hidden pb-[var(--safe-bottom)] sm:pb-0"
+      >
+        {/* Mobile Swipe-Down Drag Handle */}
+        <div
+          onTouchStart={handleSheetTouchStart}
+          onTouchMove={handleSheetTouchMove}
+          onTouchEnd={handleSheetTouchEnd}
+          className="sm:hidden pt-2.5 pb-1 flex justify-center cursor-grab touch-none shrink-0"
+        >
+          <span className="w-10 h-1 rounded-full bg-white/25" />
+        </div>
+
+        {/* Header (also swipeable on mobile) */}
+        <div
+          onTouchStart={handleSheetTouchStart}
+          onTouchMove={handleSheetTouchMove}
+          onTouchEnd={handleSheetTouchEnd}
+          className="px-5 py-3.5 sm:py-4 border-b border-black/8 dark:border-white/[0.08] flex items-center justify-between gap-3 shrink-0 touch-none sm:touch-auto"
+        >
           <div className="flex items-center gap-3 min-w-0">
             {venue?.coverImageUrl ? (
               <img
