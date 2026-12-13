@@ -1835,6 +1835,21 @@ const CLUBIFY_PHRASES: Record<string, Record<Exclude<Language, 'de'>, string>> =
   'Suche GPS-Signal...': { en: 'Searching for GPS signal...', es: 'Buscando señal GPS...', it: 'Ricerca segnale GPS...', fr: 'Recherche du signal GPS...' },
   'Standort nicht freigegeben': { en: 'Location access denied', es: 'Ubicación no permitida', it: 'Posizione non autorizzata', fr: 'Localisation refusée' },
   'Ab Zentrum planen': { en: 'Plan from city center', es: 'Calcular desde el centro', it: 'Calcola dal centro', fr: 'Calculer depuis le centre' },
+  'Navigation starten': { en: 'Start navigation', es: 'Iniciar navegación', it: 'Avvia navigazione', fr: 'Démarrer la navigation' },
+  'Schnellste': { en: 'Fastest', es: 'Más rápida', it: 'Più veloce', fr: 'La plus rapide' },
+  'Alternative': { en: 'Alternative', es: 'Alternativa', it: 'Alternativa', fr: 'Alternative' },
+  'Routen': { en: 'Routes', es: 'Rutas', it: 'Percorsi', fr: 'Itinéraires' },
+  'Vorne einsteigen': { en: 'Board at front', es: 'Sube delante', it: 'Sali davanti', fr: 'Montez à l’avant' },
+  'Mittig einsteigen': { en: 'Board in middle', es: 'Sube en el centro', it: 'Sali al centro', fr: 'Montez au milieu' },
+  'Hinten einsteigen': { en: 'Board at back', es: 'Sube atrás', it: 'Sali dietro', fr: 'Montez à l’arrière' },
+  'Aussteigen bei': { en: 'Get off at', es: 'Baja en', it: 'Scendi a', fr: 'Descendez à' },
+  'Richtung': { en: 'Towards', es: 'Dirección', it: 'Direzione', fr: 'Direction' },
+  'Bahnsteig': { en: 'Platform', es: 'Andén', it: 'Binario', fr: 'Quai' },
+  'Stationen': { en: 'stops', es: 'paradas', it: 'fermate', fr: 'arrêts' },
+  'Ausgang': { en: 'Exit via', es: 'Salida', it: 'Uscita', fr: 'Sortie' },
+  'Nächste Abfahrten': { en: 'Next departures', es: 'Próximas salidas', it: 'Prossime partenze', fr: 'Prochains départs' },
+  'Mehr Details': { en: 'More details', es: 'Más detalles', it: 'Più dettagli', fr: 'Plus de détails' },
+  'Weniger': { en: 'Less', es: 'Menos', it: 'Meno', fr: 'Moins' },
 };
 
 const DYNAMIC_PREFIX_REPLACEMENTS: Array<[string, Record<Exclude<Language, 'de'>, string>]> = [

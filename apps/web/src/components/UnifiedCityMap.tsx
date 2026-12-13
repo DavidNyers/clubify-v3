@@ -4,8 +4,10 @@ import { useQuery } from '@tanstack/react-query';
 import * as maplibregl from 'maplibre-gl';
 import maplibreWorkerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?url';
 import {
+  ArrowLeft,
   ArrowUp,
   Car,
+  CarTaxiFront,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
@@ -148,7 +150,31 @@ interface UnifiedCityMapProps {
   onSelectEvent?: (ev: EventDTO) => void;
 }
 
-type RouteMode = 'foot' | 'driving';
+type RouteMode = 'foot' | 'driving' | 'transit';
+
+interface TransitLeg {
+  id: number;
+  mode: string;
+  routeName: string;
+  headsign: string;
+  fromName: string;
+  toName: string;
+  fromStopId?: string;
+  fromTrack?: string;
+  toTrack?: string;
+  fromCoord?: [number, number];
+  toCoord?: [number, number];
+  midCoord?: [number, number];
+  startTime: string;
+  endTime: string;
+  durationMin: number;
+  distanceM?: number;
+  color: string;
+  intermediateStops?: string[];
+  intermediateStopDetails?: Array<{ name: string; time?: string }>;
+  boardingPos?: 'front' | 'middle' | 'back';
+  exitHint?: string;
+}
 
 interface NavStep {
   id: number;
@@ -162,12 +188,24 @@ interface NavStep {
   location: [number, number]; // [lng, lat]
 }
 
+interface RouteOption {
+  durationMin: number;
+  distanceKm: number;
+  steps: NavStep[];
+  coords: Array<[number, number]>;
+  features: GeoJSON.Feature[];
+  transitLegs?: TransitLeg[];
+  label?: string;
+}
+
 interface RouteInfo {
   durationMin: number;
   distanceKm: number;
   loading: boolean;
   fromCenter: boolean;
   steps: NavStep[];
+  transitLegs?: TransitLeg[];
+  options?: RouteOption[];
 }
 
 interface HoveredPinState {
@@ -180,6 +218,171 @@ interface HoveredPinState {
 const SOURCE_ID = 'clubify-points';
 const ROUTE_SOURCE_ID = 'clubify-route';
 const ROUTE_NEXT_SOURCE_ID = 'clubify-route-next';
+
+function pickBranchLabelCoord(
+  coords: Array<[number, number]>,
+  referenceCoords: Array<[number, number]> | null
+): [number, number] | null {
+  if (!coords.length) return null;
+  if (!referenceCoords || referenceCoords.length < 2) {
+    return coords[Math.floor(coords.length * 0.45)] || coords[0];
+  }
+  let bestCoord = coords[Math.floor(coords.length * 0.5)];
+  let bestMinDist = -1;
+  const start = Math.max(1, Math.floor(coords.length * 0.16));
+  const end = Math.min(coords.length - 1, Math.ceil(coords.length * 0.84));
+  const step = Math.max(1, Math.floor((end - start) / 14));
+  const refStep = Math.max(1, Math.floor(referenceCoords.length / 24));
+  for (let i = start; i <= end; i += step) {
+    const [lng, lat] = coords[i];
+    let minD = Infinity;
+    for (let j = 0; j < referenceCoords.length; j += refStep) {
+      const [rlng, rlat] = referenceCoords[j];
+      const d = (lng - rlng) * (lng - rlng) + (lat - rlat) * (lat - rlat);
+      if (d < minD) minD = d;
+    }
+    if (minD > bestMinDist) {
+      bestMinDist = minD;
+      bestCoord = [lng, lat];
+    }
+  }
+  return bestCoord;
+}
+
+function escapeHtmlBasic(s: string): string {
+  return s
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function renderRouteOverlaysOnMap(params: {
+  map: maplibregl.Map;
+  options: RouteOption[];
+  selectedIdx: number;
+  isLiveNav: boolean;
+  markersRef: React.MutableRefObject<maplibregl.Marker[]>;
+  routeCoordsRef: React.MutableRefObject<Array<[number, number]>>;
+  onSelectOption: (idx: number) => void;
+}) {
+  const { map, options, selectedIdx, isLiveNav, markersRef, routeCoordsRef, onSelectOption } = params;
+  const chosen = options[selectedIdx] || options[0];
+  if (!chosen) return;
+
+  const src = map.getSource(ROUTE_SOURCE_ID) as maplibregl.GeoJSONSource | undefined;
+  const altFeatures: GeoJSON.Feature[] = [];
+  if (!isLiveNav) {
+    options.forEach((opt, i) => {
+      if (i === selectedIdx) return;
+      altFeatures.push({
+        type: 'Feature',
+        properties: { lineColor: '#64748b', isAlt: 1, isTransitWalk: 0 },
+        geometry: { type: 'LineString', coordinates: opt.coords },
+      });
+    });
+  }
+
+  src?.setData({
+    type: 'FeatureCollection',
+    features: [...altFeatures, ...chosen.features],
+  });
+  routeCoordsRef.current = chosen.coords;
+
+  markersRef.current.forEach((m) => m.remove());
+  markersRef.current = [];
+
+  // 1. Clean Transit Line Badges + Unified Transfer/Station Labels
+  if (chosen.transitLegs) {
+    const rideLegs = chosen.transitLegs.filter((l) => l.mode !== 'WALK');
+    rideLegs.forEach((leg, idx) => {
+      // Compact colored line badge directly on the leg midpoint (e.g. [U1] on red line)
+      if (leg.midCoord) {
+        const lineEl = document.createElement('div');
+        lineEl.className = 'pointer-events-none z-20';
+        lineEl.innerHTML = `<span style="background:${leg.color}" class="inline-block px-1.5 py-0.5 rounded text-[10px] font-extrabold text-white shadow-md border border-black/35 leading-none">${escapeHtmlBasic(leg.routeName)}</span>`;
+        markersRef.current.push(
+          new maplibregl.Marker({ element: lineEl, anchor: 'center' }).setLngLat(leg.midCoord).addTo(map)
+        );
+      }
+
+      const prevLeg = idx > 0 ? rideLegs[idx - 1] : null;
+      const isTransferFromPrev =
+        prevLeg &&
+        (prevLeg.toName === leg.fromName ||
+          (prevLeg.toCoord &&
+            leg.fromCoord &&
+            Math.hypot(prevLeg.toCoord[0] - leg.fromCoord[0], prevLeg.toCoord[1] - leg.fromCoord[1]) < 0.0022));
+
+      if (leg.fromCoord) {
+        if (isTransferFromPrev && prevLeg) {
+          // Combined clean transfer pill like Google Maps: "Stephansplatz [U3 ▸ U1]"
+          const xferEl = document.createElement('div');
+          xferEl.className = 'flex flex-col items-start gap-0.5 pointer-events-none z-25 -translate-y-1';
+          const cleanName = escapeHtmlBasic(leg.fromName.replace(/^Wien\s+/, ''));
+          xferEl.innerHTML = `<span class="text-[11px] font-bold text-white whitespace-nowrap drop-shadow-[0_1.5px_3px_rgba(0,0,0,0.95)]">${cleanName}</span><div class="inline-flex items-center gap-0.5 px-1 py-0.5 rounded bg-zinc-950/90 border border-white/15 shadow-lg"><span style="background:${prevLeg.color}" class="px-1 py-0.5 rounded-[3px] text-[9px] font-extrabold text-white leading-none">${escapeHtmlBasic(prevLeg.routeName)}</span><span class="text-[9px] text-zinc-300 leading-none">▸</span><span style="background:${leg.color}" class="px-1 py-0.5 rounded-[3px] text-[9px] font-extrabold text-white leading-none">${escapeHtmlBasic(leg.routeName)}</span></div>`;
+          markersRef.current.push(
+            new maplibregl.Marker({ element: xferEl, anchor: 'bottom-left', offset: [6, -4] })
+              .setLngLat(leg.fromCoord)
+              .addTo(map)
+          );
+        } else {
+          // First boarding stop clean label
+          const stopEl = document.createElement('div');
+          stopEl.className = 'pointer-events-none z-20';
+          const cleanName = escapeHtmlBasic(leg.fromName.replace(/^Wien\s+/, ''));
+          stopEl.innerHTML = `<span class="text-[11px] font-semibold text-zinc-100 whitespace-nowrap drop-shadow-[0_1.5px_3px_rgba(0,0,0,0.95)]">${cleanName}</span>`;
+          markersRef.current.push(
+            new maplibregl.Marker({ element: stopEl, anchor: 'right', offset: [-8, 0] })
+              .setLngLat(leg.fromCoord)
+              .addTo(map)
+          );
+        }
+      }
+
+      // Final alighting stop label
+      if (idx === rideLegs.length - 1 && leg.toCoord) {
+        const endEl = document.createElement('div');
+        endEl.className = 'pointer-events-none z-20';
+        const cleanName = escapeHtmlBasic(leg.toName.replace(/^Wien\s+/, ''));
+        endEl.innerHTML = `<span class="text-[11px] font-semibold text-zinc-100 whitespace-nowrap drop-shadow-[0_1.5px_3px_rgba(0,0,0,0.95)]">${cleanName}</span>`;
+        markersRef.current.push(
+          new maplibregl.Marker({ element: endEl, anchor: 'left', offset: [8, 0] })
+            .setLngLat(leg.toCoord)
+            .addTo(map)
+        );
+      }
+    });
+  }
+
+  // 2. Clickable Floating Time Callouts directly on Map Routes in Preview Phase ("34 min", "39 min")
+  if (!isLiveNav) {
+    options.slice(0, 3).forEach((opt, i) => {
+      const isSelected = i === selectedIdx;
+      const refCoords = isSelected
+        ? options.find((_, j) => j !== i)?.coords ?? null
+        : chosen.coords;
+      const calloutCoord = pickBranchLabelCoord(opt.coords, refCoords);
+      if (!calloutCoord) return;
+
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = isSelected
+        ? 'px-2 py-0.5 rounded-lg bg-blue-600 text-white border border-blue-400/50 text-[11px] font-extrabold shadow-xl whitespace-nowrap cursor-pointer pointer-events-auto z-30'
+        : 'px-2 py-0.5 rounded-lg bg-zinc-900/95 hover:bg-zinc-800 text-zinc-100 border border-white/25 text-[11px] font-bold shadow-lg whitespace-nowrap cursor-pointer pointer-events-auto z-25 transition-colors';
+      btn.textContent = `${opt.durationMin} min`;
+      btn.onclick = (ev) => {
+        ev.stopPropagation();
+        onSelectOption(i);
+      };
+      markersRef.current.push(
+        new maplibregl.Marker({ element: btn, anchor: 'bottom', offset: [0, -6] })
+          .setLngLat(calloutCoord)
+          .addTo(map)
+      );
+    });
+  }
+}
 
 function bearingDeg(from: [number, number], to: [number, number]): number {
   const [lng1, lat1] = from;
@@ -265,6 +468,78 @@ function parseOsmMaxSpeed(raw: string | undefined): number | null {
   return null;
 }
 
+function pointLineDistMeters(
+  pt: [number, number],
+  a: [number, number],
+  b: [number, number]
+): number {
+  const latMid = ((a[1] + b[1]) / 2) * (Math.PI / 180);
+  const mx = 111_320 * Math.cos(latMid);
+  const my = 110_540;
+  const px = (pt[0] - a[0]) * mx;
+  const py = (pt[1] - a[1]) * my;
+  const dx = (b[0] - a[0]) * mx;
+  const dy = (b[1] - a[1]) * my;
+  const lenSq = dx * dx + dy * dy;
+  if (lenSq <= 0.01) return Math.hypot(px, py);
+  const t = Math.max(0, Math.min(1, (px * dx + py * dy) / lenSq));
+  return Math.hypot(px - t * dx, py - t * dy);
+}
+
+// Removes indoor escalator/stairwell zigzags ("Würstel") from transit walk polylines
+function simplifyPathMeters(coords: Array<[number, number]>, toleranceM = 12): Array<[number, number]> {
+  if (coords.length <= 2) return coords;
+  let maxDist = 0;
+  let maxIdx = 0;
+  const end = coords.length - 1;
+  for (let i = 1; i < end; i++) {
+    const d = pointLineDistMeters(coords[i], coords[0], coords[end]);
+    if (d > maxDist) {
+      maxDist = d;
+      maxIdx = i;
+    }
+  }
+  if (maxDist > toleranceM) {
+    const left = simplifyPathMeters(coords.slice(0, maxIdx + 1), toleranceM);
+    const right = simplifyPathMeters(coords.slice(maxIdx), toleranceM);
+    return [...left.slice(0, -1), ...right];
+  }
+  return [coords[0], coords[end]];
+}
+
+// Compute Front / Middle / Back car guidance from train arrival bearing vs station exit walk vector
+function computeBoardingPosition(
+  transitCoords: Array<[number, number]>,
+  nextWalkCoords: Array<[number, number]>,
+  stationCoord?: [number, number]
+): 'front' | 'middle' | 'back' | undefined {
+  if (transitCoords.length < 2 || nextWalkCoords.length < 2) return undefined;
+  const arrivalStart = transitCoords[Math.max(0, transitCoords.length - 4)];
+  const arrivalEnd = transitCoords[transitCoords.length - 1];
+  const exitOrigin = stationCoord || arrivalEnd;
+
+  // Pick a point ~60–150m along the exit walk (past station stairs/escalators!)
+  let exitTarget = nextWalkCoords[nextWalkCoords.length - 1];
+  for (const pt of nextWalkCoords) {
+    const d = haversineKm(exitOrigin[1], exitOrigin[0], pt[1], pt[0]) * 1000;
+    if (d >= 60) {
+      exitTarget = pt;
+      break;
+    }
+  }
+
+  if (haversineKm(arrivalStart[1], arrivalStart[0], arrivalEnd[1], arrivalEnd[0]) * 1000 < 20) return undefined;
+  if (haversineKm(exitOrigin[1], exitOrigin[0], exitTarget[1], exitTarget[0]) * 1000 < 20) return undefined;
+
+  const trainBearing = bearingDeg(arrivalStart, arrivalEnd);
+  const exitBearing = bearingDeg(exitOrigin, exitTarget);
+  const diff = Math.abs(((exitBearing - trainBearing + 540) % 360) - 180);
+
+  if (diff <= 55) return 'front';
+  if (diff >= 125) return 'back';
+  return 'middle';
+}
+
 function formatMeters(m: number): string {
   if (m < 1000) {
     const rounded =
@@ -319,7 +594,8 @@ function buildSpokenInstruction(step: NavStep, lang: string, tp: (s: string) => 
   return `In ${dist}, ${lowerFirst}.`;
 }
 
-function decodePolyline6(str: string): Array<[number, number]> {
+function decodePolyline(str: string, precision = 6): Array<[number, number]> {
+  const factor = Math.pow(10, precision);
   const coords: Array<[number, number]> = [];
   let index = 0;
   let lat = 0;
@@ -344,7 +620,7 @@ function decodePolyline6(str: string): Array<[number, number]> {
     } while (b >= 0x20);
     lng += result & 1 ? ~(result >> 1) : result >> 1;
 
-    coords.push([lng / 1e6, lat / 1e6]);
+    coords.push([lng / factor, lat / factor]);
   }
   return coords;
 }
@@ -522,8 +798,10 @@ export function UnifiedCityMap({
   const headingConeRef = useRef<HTMLDivElement | null>(null);
   const routeStartMarkerRef = useRef<maplibregl.Marker | null>(null);
   const turnMarkerRef = useRef<maplibregl.Marker | null>(null);
+  const transitMarkersRef = useRef<maplibregl.Marker[]>([]);
   const onSelectVenueRef = useRef(onSelectVenue);
   const onSelectEventRef = useRef(onSelectEvent);
+  const selectRouteOptionRef = useRef<(idx: number) => void>(() => {});
   const eventsByIdRef = useRef<Map<number, EventDTO>>(new Map());
   const venuesBySlugRef = useRef<Map<string, VenueListItemDTO>>(new Map());
   const lastCityKeyRef = useRef<string>('');
@@ -537,9 +815,18 @@ export function UnifiedCityMap({
   const unwrappedConeDegRef = useRef<number>(0);
 
   const [routeMode, setRouteMode] = useState<RouteMode | null>(null);
+  const [navPhase, setNavPhase] = useState<'preview' | 'active'>('preview');
+  const [selectedOptionIdx, setSelectedOptionIdx] = useState(0);
   const [routeInfo, setRouteInfo] = useState<RouteInfo | null>(null);
   const [activeStepIdx, setActiveStepIdx] = useState(0);
   const [stepsExpanded, setStepsExpanded] = useState(false);
+  const [transitSheetDetent, setTransitSheetDetent] = useState<'peek' | 'half' | 'full'>('peek');
+  const [transitDragHeightPx, setTransitDragHeightPx] = useState<number | null>(null);
+  const transitDragStartHeightRef = useRef<number>(0);
+  const previewSheetRef = useRef<HTMLDivElement | null>(null);
+  const [expandedTransitLegIds, setExpandedTransitLegIds] = useState<Record<number, boolean>>({});
+  const [transitNextDeps, setTransitNextDeps] = useState<Record<string, string[]>>({});
+  const transitDragStartYRef = useRef<number | null>(null);
   const [liveGps, setLiveGps] = useState<{
     lat: number;
     lng: number;
@@ -593,6 +880,7 @@ export function UnifiedCityMap({
   const fallbackCoords = (cityLabel && CITY_COORDS[cityLabel]) || { lat: 48.2082, lng: 16.3738 };
 
   const isNavMode = !compact && routeMode !== null && activeVenue != null;
+  const isLiveNavigating = isNavMode && navPhase === 'active';
 
   // Effective GPS coordinates (prefer live watchPosition stream, fallback to context userCoords)
   const effectiveGps = useMemo(() => {
@@ -635,31 +923,34 @@ export function UnifiedCityMap({
       const map = mapRef.current;
       if (!map) return;
 
-      // Unwrap angle continuously so crossing 359° -> 1° NEVER spins backwards 358°!
-      if (headingConeRef.current) {
+      // When Follow Mode is active (Heading-Up): the MAP rotates smoothly while the Arrow/Car stays rock-steady pointing STRAIGHT UP (0°)!
+      // When Free-Panning (followCamera === false): the Arrow/Car rotates smoothly to show your compass direction!
+      if (followCameraRef.current) {
+        if (headingConeRef.current) {
+          headingConeRef.current.style.opacity = '1';
+          headingConeRef.current.style.transform = 'rotate(0deg)';
+          unwrappedConeDegRef.current = 0;
+        }
+        const now = performance.now();
+        if (now - lastBearingUpdateRef.current >= 160) {
+          lastBearingUpdateRef.current = now;
+          const currentBearing = ((map.getBearing() % 360) + 360) % 360;
+          const diff = Math.abs(((normalized - currentBearing + 540) % 360) - 180);
+          if (diff >= 3.5) {
+            map.easeTo({
+              bearing: normalized,
+              duration: 280,
+              easing: (t) => t,
+            });
+          }
+        }
+      } else if (headingConeRef.current) {
         const relTarget = ((normalized - map.getBearing()) % 360 + 360) % 360;
         const curMod = ((unwrappedConeDegRef.current % 360) + 360) % 360;
         const delta = ((relTarget - curMod + 540) % 360) - 180;
         unwrappedConeDegRef.current += delta;
         headingConeRef.current.style.opacity = '1';
         headingConeRef.current.style.transform = `rotate(${unwrappedConeDegRef.current.toFixed(1)}deg)`;
-      }
-
-      // Live Heading-Up map rotation when Follow Mode is active (throttled cleanly for buttery smoothness)
-      if (followCameraRef.current) {
-        const now = performance.now();
-        if (now - lastBearingUpdateRef.current >= 180) {
-          lastBearingUpdateRef.current = now;
-          const currentBearing = ((map.getBearing() % 360) + 360) % 360;
-          const diff = Math.abs(((normalized - currentBearing + 540) % 360) - 180);
-          if (diff >= 4) {
-            map.easeTo({
-              bearing: normalized,
-              duration: 320,
-              easing: (t) => t,
-            });
-          }
-        }
       }
     };
 
@@ -708,28 +999,32 @@ export function UnifiedCityMap({
     eventsByIdRef.current = new Map(events.map((e) => [e.id, e]));
   }, [venues, events]);
 
-  // Auto-start route when triggered from VenueDetailSheet ("Route")
+  // Auto-start route preview when triggered from VenueDetailSheet ("Route")
   const lastAutoRouteTickRef = useRef(0);
   useEffect(() => {
     if (autoRouteTick > 0 && autoRouteTick !== lastAutoRouteTickRef.current && activeVenueSlug) {
       lastAutoRouteTickRef.current = autoRouteTick;
       setRouteMode('foot');
-      setFollowCamera(true);
-      setIs3D(true);
+      setNavPhase('preview');
+      setSelectedOptionIdx(0);
+      setFollowCamera(false);
+      setIs3D(false);
       setStepsExpanded(false);
       return;
     }
     if (!activeVenueSlug) {
       setRouteMode(null);
+      setNavPhase('preview');
+      setSelectedOptionIdx(0);
       setRouteInfo(null);
       setFollowCamera(false);
       setStepsExpanded(false);
     }
   }, [activeVenueSlug, autoRouteTick]);
 
-  // Keep phone screen awake during active Fullscreen Navigation Mode (Screen Wake Lock API)
+  // Keep phone screen awake during active Live Navigation (Screen Wake Lock API)
   useEffect(() => {
-    if (!isNavMode || typeof navigator === 'undefined' || !('wakeLock' in navigator)) return;
+    if (!isLiveNavigating || typeof navigator === 'undefined' || !('wakeLock' in navigator)) return;
     let sentinel: any = null;
     let cancelled = false;
 
@@ -1121,33 +1416,18 @@ export function UnifiedCityMap({
       });
 
       map.addLayer({
-        id: 'route-glow',
-        type: 'line',
-        source: ROUTE_SOURCE_ID,
-        layout: {
-          'line-cap': 'round',
-          'line-join': 'round',
-        },
-        paint: {
-          'line-color': '#8b5cf6',
-          'line-width': 16,
-          'line-opacity': 0.28,
-          'line-blur': 6,
-        },
-      });
-
-      map.addLayer({
         id: 'route-casing',
         type: 'line',
         source: ROUTE_SOURCE_ID,
+        filter: ['all', ['==', ['geometry-type'], 'LineString'], ['!=', ['get', 'isTransitWalk'], 1]],
         layout: {
           'line-cap': 'round',
           'line-join': 'round',
         },
         paint: {
-          'line-color': '#7c3aed',
-          'line-width': 8.5,
-          'line-opacity': 0.95,
+          'line-color': theme === 'dark' ? '#09090b' : '#ffffff',
+          'line-width': ['case', ['==', ['get', 'isAlt'], 1], 6, 8.5],
+          'line-opacity': 0.88,
         },
       });
 
@@ -1155,18 +1435,51 @@ export function UnifiedCityMap({
         id: 'route-line',
         type: 'line',
         source: ROUTE_SOURCE_ID,
+        filter: ['all', ['==', ['geometry-type'], 'LineString'], ['!=', ['get', 'isTransitWalk'], 1]],
         layout: {
           'line-cap': 'round',
           'line-join': 'round',
         },
         paint: {
-          'line-color': '#e9d5ff',
-          'line-width': 3.5,
-          'line-opacity': 0.96,
+          'line-color': ['coalesce', ['get', 'lineColor'], '#3b82f6'],
+          'line-width': ['case', ['==', ['get', 'isAlt'], 1], 4, 5.5],
+          'line-opacity': ['case', ['==', ['get', 'isAlt'], 1], 0.82, 0.98],
         },
       });
 
-      // Highlighted white segment right around the upcoming turn/intersection
+      // Clean dotted walking connector for Public Transit
+      map.addLayer({
+        id: 'route-transit-walk',
+        type: 'line',
+        source: ROUTE_SOURCE_ID,
+        filter: ['all', ['==', ['geometry-type'], 'LineString'], ['==', ['get', 'isTransitWalk'], 1]],
+        layout: {
+          'line-cap': 'round',
+          'line-join': 'round',
+        },
+        paint: {
+          'line-color': '#93c5fd',
+          'line-width': 4,
+          'line-dasharray': [0.05, 1.85],
+          'line-opacity': 0.95,
+        },
+      });
+
+      // Crisp white station dots along transit routes (like Google Maps stop dots!)
+      map.addLayer({
+        id: 'route-stop-dots',
+        type: 'circle',
+        source: ROUTE_SOURCE_ID,
+        filter: ['all', ['==', ['geometry-type'], 'Point'], ['==', ['get', 'isStopDot'], 1]],
+        paint: {
+          'circle-radius': ['case', ['==', ['get', 'isTransfer'], 1], 5, 3.8],
+          'circle-color': '#ffffff',
+          'circle-stroke-width': 1.8,
+          'circle-stroke-color': '#09090b',
+        },
+      });
+
+      // Subtle highlighted turn corner segment during active live navigation
       map.addLayer({
         id: 'route-next-turn',
         type: 'line',
@@ -1177,8 +1490,8 @@ export function UnifiedCityMap({
         },
         paint: {
           'line-color': '#ffffff',
-          'line-width': 5.5,
-          'line-opacity': 0.98,
+          'line-width': 4.5,
+          'line-opacity': 0.92,
         },
       });
 
@@ -1345,7 +1658,11 @@ export function UnifiedCityMap({
       map.on('movestart', () => setHoveredPin(null));
       map.on('dragstart', () => setFollowCamera(false));
       map.on('rotate', () => {
-        if (headingConeRef.current && compassHeadingRef.current != null) {
+        if (!headingConeRef.current) return;
+        if (followCameraRef.current) {
+          headingConeRef.current.style.transform = 'rotate(0deg)';
+          unwrappedConeDegRef.current = 0;
+        } else if (compassHeadingRef.current != null) {
           const relDeg = compassHeadingRef.current - map.getBearing();
           headingConeRef.current.style.transform = `rotate(${relDeg}deg)`;
         }
@@ -1365,6 +1682,8 @@ export function UnifiedCityMap({
       routeStartMarkerRef.current = null;
       turnMarkerRef.current?.remove();
       turnMarkerRef.current = null;
+      transitMarkersRef.current.forEach((m) => m.remove());
+      transitMarkersRef.current = [];
       map.remove();
       mapRef.current = null;
       mapLoadedRef.current = false;
@@ -1419,7 +1738,7 @@ export function UnifiedCityMap({
         const puck = document.createElement('div');
         puck.className = 'relative w-12 h-12 flex items-center justify-center transition-transform duration-300 ease-out';
         const initialHeading = effectiveGps.heading ?? 0;
-        unwrappedConeDegRef.current = initialHeading - map.getBearing();
+        unwrappedConeDegRef.current = followCameraRef.current ? 0 : initialHeading - map.getBearing();
         puck.style.transform = `rotate(${unwrappedConeDegRef.current}deg)`;
         puck.innerHTML = `
           <svg viewBox="0 0 64 64" class="w-12 h-12 overflow-visible drop-shadow-[0_6px_14px_rgba(139,92,246,0.75)]">
@@ -1458,7 +1777,7 @@ export function UnifiedCityMap({
         const puck = document.createElement('div');
         puck.className = 'relative w-12 h-12 flex items-center justify-center transition-transform duration-300 ease-out';
         const initialHeading = effectiveGps.heading ?? 0;
-        unwrappedConeDegRef.current = initialHeading - map.getBearing();
+        unwrappedConeDegRef.current = followCameraRef.current ? 0 : initialHeading - map.getBearing();
         puck.style.transform = `rotate(${unwrappedConeDegRef.current}deg)`;
         puck.innerHTML = `
           <svg viewBox="0 0 64 64" class="w-12 h-12 overflow-visible drop-shadow-[0_6px_14px_rgba(139,92,246,0.75)]">
@@ -1561,10 +1880,14 @@ export function UnifiedCityMap({
 
     routeStartMarkerRef.current?.remove();
     routeStartMarkerRef.current = null;
+    transitMarkersRef.current.forEach((m) => m.remove());
+    transitMarkersRef.current = [];
 
     if (!routeMode || !activeVenue || activeVenue.lat == null || activeVenue.lng == null) {
       src?.setData(EMPTY_FC);
       (map.getSource(ROUTE_NEXT_SOURCE_ID) as maplibregl.GeoJSONSource | undefined)?.setData(EMPTY_FC);
+      transitMarkersRef.current.forEach((m) => m.remove());
+      transitMarkersRef.current = [];
       setRouteInfo(null);
       setActiveStepIdx(0);
       lastRouteOriginRef.current = null;
@@ -1575,7 +1898,21 @@ export function UnifiedCityMap({
       map.setPaintProperty(
         'route-line',
         'line-dasharray',
-        routeMode === 'foot' ? [1.6, 1.8] : [1, 0]
+        routeMode === 'foot' ? [0.05, 1.85] : [1, 0]
+      );
+      map.setPaintProperty(
+        'route-line',
+        'line-width',
+        routeMode === 'foot'
+          ? 4.5
+          : ['case', ['==', ['get', 'isAlt'], 1], 4, 5.5]
+      );
+    }
+    if (map.getLayer('route-casing')) {
+      map.setLayoutProperty(
+        'route-casing',
+        'visibility',
+        routeMode === 'foot' ? 'none' : 'visible'
       );
     }
 
@@ -1584,10 +1921,12 @@ export function UnifiedCityMap({
       Boolean(effectiveGps) &&
       haversineKm(effectiveGps!.lat, effectiveGps!.lng, activeVenue.lat, activeVenue.lng) <= 120;
 
-    // Never silently draw a fake city-center route while waiting for GPS — wait for real GPS unless user explicitly chose center preview!
+    // Extract a helper so we don't clear transit markers mid-air; also clear transit markers when GPS waiting
     if (!useGps && !allowCenterFallback) {
       src?.setData(EMPTY_FC);
       (map.getSource(ROUTE_NEXT_SOURCE_ID) as maplibregl.GeoJSONSource | undefined)?.setData(EMPTY_FC);
+      transitMarkersRef.current.forEach((m) => m.remove());
+      transitMarkersRef.current = [];
       setRouteInfo(null);
       return;
     }
@@ -1646,38 +1985,46 @@ export function UnifiedCityMap({
       });
     };
 
-    const applyResolvedRoute = (
-      coords: Array<[number, number]>,
-      distKm: number,
-      durMin: number,
-      parsedSteps: NavStep[]
-    ) => {
-      if (cancelled) return;
-      const feature: GeoJSON.FeatureCollection = {
-        type: 'FeatureCollection',
-        features: [
-          {
-            type: 'Feature',
-            properties: {},
-            geometry: { type: 'LineString', coordinates: coords },
-          },
-        ],
-      };
-      src?.setData(feature);
-      routeCoordsRef.current = coords;
+    const applyResolvedOptions = (options: RouteOption[]) => {
+      if (cancelled || options.length === 0) return;
+      const idx = Math.min(selectedOptionIdx, options.length - 1);
+      const chosen = options[idx] || options[0];
 
-      setRouteInfo({
-        durationMin: Math.max(1, durMin),
-        distanceKm: Math.max(0.1, distKm),
-        loading: false,
-        fromCenter: !useGps,
-        steps: parsedSteps,
+      renderRouteOverlaysOnMap({
+        map,
+        options,
+        selectedIdx: idx,
+        isLiveNav: navPhase === 'active',
+        markersRef: transitMarkersRef,
+        routeCoordsRef,
+        onSelectOption: (nextIdx) => selectRouteOptionRef.current(nextIdx),
       });
 
-      if (useGps && effectiveGps && typeof window !== 'undefined' && window.innerWidth < 1024) {
+      setRouteInfo({
+        durationMin: Math.max(1, chosen.durationMin),
+        distanceKm: Math.max(0.1, chosen.distanceKm),
+        loading: false,
+        fromCenter: !useGps,
+        steps: chosen.steps,
+        transitLegs: chosen.transitLegs,
+        options,
+      });
+
+      if (
+        navPhase === 'active' &&
+        routeMode !== 'transit' &&
+        useGps &&
+        effectiveGps &&
+        typeof window !== 'undefined' &&
+        window.innerWidth < 1024
+      ) {
         const cam = getDynamicNavCamera(routeMode, liveGps?.speedKmh ?? 0);
         setFollowCamera(true);
         setIs3D(true);
+        if (headingConeRef.current) {
+          headingConeRef.current.style.transform = 'rotate(0deg)';
+          unwrappedConeDegRef.current = 0;
+        }
         map.easeTo({
           center: [effectiveGps.lng, effectiveGps.lat],
           zoom: cam.zoom,
@@ -1687,31 +2034,15 @@ export function UnifiedCityMap({
           duration: 600,
         });
       } else {
-        fitRouteBounds(coords);
+        fitRouteBounds(chosen.coords);
       }
     };
 
-    // Primary: Valhalla (fast ~500ms, real pedestrian footpaths & auto, native 5-language instructions)
-    const fetchValhalla = async () => {
-      const payload = {
-        locations: [
-          { lat: startLat, lon: startLng },
-          { lat: activeVenue.lat!, lon: activeVenue.lng! },
-        ],
-        costing: routeMode === 'foot' ? 'pedestrian' : 'auto',
-        language: SPEECH_LANG[language] || 'de-DE',
-      };
-      const res = await fetch(
-        `https://valhalla1.openstreetmap.de/route?json=${encodeURIComponent(JSON.stringify(payload))}`,
-        { signal: controller.signal }
-      );
-      if (!res.ok) throw new Error('Valhalla HTTP error');
-      const data = await res.json();
-      const leg = data?.trip?.legs?.[0];
-      if (!leg?.shape) throw new Error('Valhalla empty shape');
-      const coords = decodePolyline6(leg.shape);
-      if (coords.length < 2) throw new Error('Valhalla short shape');
-
+    const parseValhallaTrip = (trip: any, label: string): RouteOption | null => {
+      const leg = trip?.legs?.[0];
+      if (!leg?.shape) return null;
+      const coords = decodePolyline(leg.shape, 6);
+      if (coords.length < 2) return null;
       const maneuvers: any[] = leg.maneuvers || [];
       const parsedSteps: NavStep[] = maneuvers.map((m: any, idx: number) => {
         const mapped = mapValhallaManeuver(Number(m.type));
@@ -1735,10 +2066,322 @@ export function UnifiedCityMap({
           location: loc,
         };
       });
+      const distKm = Math.round((Number(trip.summary?.length) || 0.1) * 10) / 10;
+      const durMin = Math.round((Number(trip.summary?.time) || 60) / 60);
+      return {
+        durationMin: Math.max(1, durMin),
+        distanceKm: Math.max(0.1, distKm),
+        steps: parsedSteps,
+        coords,
+        features: [
+          {
+            type: 'Feature',
+            properties: {},
+            geometry: { type: 'LineString', coordinates: coords },
+          },
+        ],
+        label,
+      };
+    };
 
-      const distKm = Math.round((Number(data.trip.summary?.length) || 0.1) * 10) / 10;
-      const durMin = Math.round((Number(data.trip.summary?.time) || 60) / 60);
-      applyResolvedRoute(coords, distKm, durMin, parsedSteps);
+    // Real Public Transit Routing via Transitous (returns up to 3 real itineraries!)
+    const fetchTransitous = async () => {
+      const url = `https://api.transitous.org/api/v1/plan?fromPlace=${startLat},${startLng}&toPlace=${activeVenue.lat},${activeVenue.lng}&numItineraries=3`;
+      const res = await fetch(url, { signal: controller.signal });
+      if (!res.ok) throw new Error('Transitous HTTP error');
+      const data = await res.json();
+      const itins: any[] = (data?.itineraries || []).slice(0, 3);
+      if (!itins.length) throw new Error('No transit itinerary');
+
+      const options: RouteOption[] = [];
+      for (let itIdx = 0; itIdx < itins.length; itIdx++) {
+        const itin = itins[itIdx];
+        if (!itin?.legs?.length) continue;
+        const allCoords: Array<[number, number]> = [];
+        const features: GeoJSON.Feature[] = [];
+        const transitLegs: TransitLeg[] = [];
+        const parsedSteps: NavStep[] = [];
+        let totalDistM = 0;
+
+        // Pre-decode each leg's coordinates (filtering out noisy indoor station staircase zigzags on WALK legs!)
+        const legDecodedCoords: Array<Array<[number, number]>> = itin.legs.map((leg: any) => {
+          const precision = Number(leg.legGeometry?.precision) || 7;
+          let pts = leg.legGeometry?.points ? decodePolyline(leg.legGeometry.points, precision) : [];
+          if (leg.mode === 'WALK') {
+            // Keep only outdoor surface street segments if steps exist, then smooth zigzags via RDP
+            const rawSteps: any[] = leg.steps || [];
+            const surfacePts: Array<[number, number]> = [];
+            for (const st of rawSteps) {
+              if ((st.fromLevel ?? 0) === 0 && (st.toLevel ?? 0) === 0 && st.polyline?.points) {
+                surfacePts.push(...decodePolyline(st.polyline.points, Number(st.polyline.precision) || 7));
+              }
+            }
+            if (surfacePts.length >= 2) {
+              // Anchor cleanly to station entrance/exit endpoint
+              const startPt: [number, number] | undefined =
+                leg.from?.lat != null && leg.from?.lon != null ? [leg.from.lon, leg.from.lat] : pts[0];
+              const endPt: [number, number] | undefined =
+                leg.to?.lat != null && leg.to?.lon != null ? [leg.to.lon, leg.to.lat] : pts[pts.length - 1];
+              pts = simplifyPathMeters(
+                [...(startPt ? [startPt] : []), ...surfacePts, ...(endPt ? [endPt] : [])],
+                14
+              );
+            } else {
+              pts = simplifyPathMeters(pts, 14);
+            }
+          }
+          return pts;
+        });
+
+        for (let i = 0; i < itin.legs.length; i++) {
+          const leg = itin.legs[i];
+          const legCoords = legDecodedCoords[i];
+          if (legCoords.length >= 2) allCoords.push(...legCoords);
+
+          const isWalk = leg.mode === 'WALK';
+          const rawColor = leg.routeColor ? `#${String(leg.routeColor).replace(/^#/, '')}` : '';
+          const lineColor = isWalk ? '#60a5fa' : rawColor || '#3b82f6';
+
+          if (legCoords.length >= 2) {
+            features.push({
+              type: 'Feature',
+              properties: {
+                lineColor,
+                isAlt: 0,
+                isTransitWalk: isWalk ? 1 : 0,
+              },
+              geometry: { type: 'LineString', coordinates: legCoords },
+            });
+          }
+
+          const durMinLeg = Math.max(1, Math.round((Number(leg.duration) || 60) / 60));
+          totalDistM += Number(leg.distance) || 0;
+          const fromName = leg.from?.name === 'START' ? tp('Mein Standort') : leg.from?.name || '';
+          const toName = leg.to?.name === 'END' ? activeVenue.name : leg.to?.name || '';
+          const routeName = leg.routeShortName || (isWalk ? tp('Zu Fuß') : leg.mode);
+
+          const nextWalkCoords = itin.legs[i + 1]?.mode === 'WALK' ? legDecodedCoords[i + 1] : [];
+          const stationEndCoord: [number, number] | undefined =
+            leg.to?.lat != null && leg.to?.lon != null
+              ? [leg.to.lon, leg.to.lat]
+              : legCoords[legCoords.length - 1];
+          const stationStartCoord: [number, number] | undefined =
+            leg.from?.lat != null && leg.from?.lon != null ? [leg.from.lon, leg.from.lat] : legCoords[0];
+          const midCoord: [number, number] | undefined =
+            legCoords.length >= 2 ? legCoords[Math.floor(legCoords.length / 2)] : undefined;
+
+          if (!isWalk) {
+            if (stationStartCoord) {
+              features.push({
+                type: 'Feature',
+                properties: { isStopDot: 1, isTransfer: 1 },
+                geometry: { type: 'Point', coordinates: stationStartCoord },
+              });
+            }
+            if (Array.isArray(leg.intermediateStops)) {
+              for (const st of leg.intermediateStops) {
+                if (st?.lat != null && st?.lon != null) {
+                  features.push({
+                    type: 'Feature',
+                    properties: { isStopDot: 1, isTransfer: 0 },
+                    geometry: { type: 'Point', coordinates: [st.lon, st.lat] },
+                  });
+                }
+              }
+            }
+            if (stationEndCoord) {
+              features.push({
+                type: 'Feature',
+                properties: { isStopDot: 1, isTransfer: 1 },
+                geometry: { type: 'Point', coordinates: stationEndCoord },
+              });
+            }
+          }
+
+          const boardingPos = !isWalk
+            ? computeBoardingPosition(legCoords, nextWalkCoords, stationEndCoord)
+            : undefined;
+          const exitStreet = !isWalk
+            ? (itin.legs[i + 1]?.steps || [])
+                .map((s: any) => String(s.streetName || '').trim())
+                .find((sn: string) => sn.length >= 3 && !/^\d+$/.test(sn))
+            : undefined;
+          const intermediateStops: string[] = Array.isArray(leg.intermediateStops)
+            ? leg.intermediateStops.map((s: any) => String(s.name || '').replace(/^Wien\s+/, '')).filter(Boolean)
+            : [];
+          const intermediateStopDetails: Array<{ name: string; time?: string }> = Array.isArray(leg.intermediateStops)
+            ? leg.intermediateStops
+                .map((s: any) => {
+                  const name = String(s.name || '').replace(/^Wien\s+/, '').trim();
+                  const iso = s.departure || s.arrival || '';
+                  const time = iso
+                    ? new Date(iso).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+                    : undefined;
+                  return { name, time };
+                })
+                .filter((s: { name: string }) => Boolean(s.name))
+            : [];
+
+          transitLegs.push({
+            id: i,
+            mode: leg.mode,
+            routeName,
+            headsign: leg.headsign || '',
+            fromName,
+            toName,
+            fromStopId: leg.from?.stopId ? String(leg.from.stopId) : undefined,
+            fromTrack: leg.from?.track || leg.from?.scheduledTrack || undefined,
+            toTrack: leg.to?.track || leg.to?.scheduledTrack || undefined,
+            fromCoord: stationStartCoord,
+            toCoord: stationEndCoord,
+            midCoord,
+            startTime: leg.startTime || '',
+            endTime: leg.endTime || '',
+            durationMin: durMinLeg,
+            distanceM: Math.round(Number(leg.distance) || 0),
+            color: lineColor,
+            intermediateStops,
+            intermediateStopDetails,
+            boardingPos,
+            exitHint: exitStreet,
+          });
+
+          const depTime = leg.startTime
+            ? new Date(leg.startTime).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+            : '';
+          const instr = isWalk
+            ? `${tp('Zu Fuß')} → ${toName}`
+            : `${routeName}${leg.headsign ? ` (${tp('Richtung')} ${leg.headsign})` : ''} · ${depTime} ${fromName} → ${toName}`;
+
+          parsedSteps.push({
+            id: i,
+            type: isWalk ? 'depart' : 'turn',
+            modifier: 'straight',
+            street: toName,
+            instruction: instr,
+            exitBadge: isWalk ? undefined : routeName,
+            distanceM: Math.round(Number(leg.distance) || 0),
+            durationS: Math.round(Number(leg.duration) || 60),
+            location: legCoords[0] || [activeVenue.lng!, activeVenue.lat!],
+          });
+        }
+
+        if (allCoords.length < 2) continue;
+        const distKm = Math.max(
+          0.1,
+          Math.round(((totalDistM || haversineKm(startLat, startLng, activeVenue.lat!, activeVenue.lng!) * 1000) / 1000) * 10) / 10
+        );
+        const durMin = Math.max(1, Math.round((Number(itin.duration) || 60) / 60));
+        options.push({
+          durationMin: durMin,
+          distanceKm: distKm,
+          steps: parsedSteps,
+          coords: allCoords,
+          features,
+          transitLegs,
+          label: itIdx === 0 ? tp('Schnellste') : `${tp('Alternative')} ${itIdx}`,
+        });
+      }
+
+      if (!options.length) throw new Error('No transit geometry');
+      setTransitNextDeps({});
+      applyResolvedOptions(options);
+
+      // Non-blocking: fetch upcoming departures for every transit boarding stop across all options
+      const uniqueStopIds = Array.from(
+        new Set(
+          options.flatMap((opt) =>
+            (opt.transitLegs || [])
+              .filter((l) => l.mode !== 'WALK' && l.fromStopId)
+              .map((l) => l.fromStopId!)
+          )
+        )
+      ).slice(0, 6);
+
+      if (uniqueStopIds.length > 0) {
+        Promise.allSettled(
+          uniqueStopIds.map(async (stopId) => {
+            const stRes = await fetch(
+              `https://api.transitous.org/api/v1/stoptimes?stopId=${encodeURIComponent(stopId)}&n=40`,
+              { signal: controller.signal }
+            );
+            if (!stRes.ok) return null;
+            const stJson = await stRes.json();
+            return { stopId, stopTimes: (stJson?.stopTimes || []) as any[] };
+          })
+        )
+          .then((results) => {
+            if (cancelled) return;
+            const byStop = new Map<string, any[]>();
+            for (const r of results) {
+              if (r.status === 'fulfilled' && r.value) {
+                byStop.set(r.value.stopId, r.value.stopTimes);
+              }
+            }
+            const nextMap: Record<string, string[]> = {};
+            const normHs = (s: string) => s.toLowerCase().replace(/^wien\s+/, '').trim();
+            for (const opt of options) {
+              for (const leg of opt.transitLegs || []) {
+                if (leg.mode === 'WALK' || !leg.fromStopId) continue;
+                const key = `${leg.fromStopId}_${leg.routeName}_${leg.headsign}`;
+                if (nextMap[key]) continue;
+                const rawList = byStop.get(leg.fromStopId) || [];
+                const targetHs = normHs(leg.headsign || '');
+                const legStartMs = leg.startTime ? new Date(leg.startTime).getTime() : Date.now();
+                let matches = rawList.filter(
+                  (st) =>
+                    String(st.routeShortName || '') === leg.routeName &&
+                    (!targetHs || normHs(String(st.headsign || '')) === targetHs)
+                );
+                if (!matches.length) {
+                  matches = rawList.filter((st) => String(st.routeShortName || '') === leg.routeName);
+                }
+                const times = Array.from(
+                  new Set(
+                    matches
+                      .map((st) => st.place?.departure || st.place?.scheduledDeparture)
+                      .filter((iso: unknown): iso is string => typeof iso === 'string' && new Date(iso).getTime() >= legStartMs - 60_000)
+                      .map((iso: string) =>
+                        new Date(iso).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+                      )
+                  )
+                ).slice(0, 4);
+                if (times.length > 0) nextMap[key] = times;
+              }
+            }
+            setTransitNextDeps(nextMap);
+          })
+          .catch(() => {});
+      }
+    };
+
+    // Primary: Valhalla (fast ~500ms, returns primary + 1 alternative route!)
+    const fetchValhalla = async () => {
+      const payload = {
+        locations: [
+          { lat: startLat, lon: startLng },
+          { lat: activeVenue.lat!, lon: activeVenue.lng! },
+        ],
+        costing: routeMode === 'foot' ? 'pedestrian' : 'auto',
+        alternates: 1,
+        language: SPEECH_LANG[language] || 'de-DE',
+      };
+      const res = await fetch(
+        `https://valhalla1.openstreetmap.de/route?json=${encodeURIComponent(JSON.stringify(payload))}`,
+        { signal: controller.signal }
+      );
+      if (!res.ok) throw new Error('Valhalla HTTP error');
+      const data = await res.json();
+      const options: RouteOption[] = [];
+      const mainOpt = parseValhallaTrip(data?.trip, tp('Schnellste'));
+      if (mainOpt) options.push(mainOpt);
+      const alts: any[] = data?.alternates || [];
+      for (let i = 0; i < alts.length; i++) {
+        const altOpt = parseValhallaTrip(alts[i]?.trip, tp('Alternative'));
+        if (altOpt) options.push(altOpt);
+      }
+      if (!options.length) throw new Error('Valhalla empty');
+      applyResolvedOptions(options);
     };
 
     // Backup: FOSSGIS OSRM (routed-foot / routed-car)
@@ -1766,13 +2409,29 @@ export function UnifiedCityMap({
         }));
       const distKm = Math.round((route.distance / 1000) * 10) / 10;
       const durMin = Math.round(route.duration / 60);
-      applyResolvedRoute(route.geometry.coordinates, distKm, durMin, parsedSteps);
+      applyResolvedOptions([
+        {
+          durationMin: Math.max(1, durMin),
+          distanceKm: Math.max(0.1, distKm),
+          steps: parsedSteps,
+          coords: route.geometry.coordinates,
+          features: [
+            {
+              type: 'Feature',
+              properties: {},
+              geometry: { type: 'LineString', coordinates: route.geometry.coordinates },
+            },
+          ],
+          label: tp('Schnellste'),
+        },
+      ]);
     };
 
-    fetchValhalla()
+    const primaryPromise = routeMode === 'transit' ? fetchTransitous() : fetchValhalla();
+    primaryPromise
       .catch(() => {
         if (cancelled) return;
-        return fetchOsrmBackup();
+        return routeMode === 'transit' ? fetchValhalla() : fetchOsrmBackup();
       })
       .catch(() => {
         if (cancelled) return;
@@ -1785,15 +2444,30 @@ export function UnifiedCityMap({
           Math.round(haversineKm(startLat, startLng, activeVenue.lat!, activeVenue.lng!) * 10) / 10
         );
         const speedKmh = routeMode === 'foot' ? 4.8 : 28;
-        applyResolvedRoute(straightCoords, distKm, Math.round((distKm / speedKmh) * 60), [
+        applyResolvedOptions([
           {
-            id: 0,
-            type: 'depart',
-            modifier: 'straight',
-            street: activeVenue.name,
-            distanceM: Math.round(distKm * 1000),
-            durationS: Math.round((distKm / speedKmh) * 3600),
-            location: [activeVenue.lng!, activeVenue.lat!],
+            durationMin: Math.max(1, Math.round((distKm / speedKmh) * 60)),
+            distanceKm: distKm,
+            steps: [
+              {
+                id: 0,
+                type: 'depart',
+                modifier: 'straight',
+                street: activeVenue.name,
+                distanceM: Math.round(distKm * 1000),
+                durationS: Math.round((distKm / speedKmh) * 3600),
+                location: [activeVenue.lng!, activeVenue.lat!],
+              },
+            ],
+            coords: straightCoords,
+            features: [
+              {
+                type: 'Feature',
+                properties: {},
+                geometry: { type: 'LineString', coordinates: straightCoords },
+              },
+            ],
+            label: tp('Schnellste'),
           },
         ]);
       })
@@ -1859,7 +2533,7 @@ export function UnifiedCityMap({
     turnMarkerRef.current = null;
     const nextSrc = map?.getSource(ROUTE_NEXT_SOURCE_ID) as maplibregl.GeoJSONSource | undefined;
 
-    if (!map || compact || !isNavMode || !routeInfo?.steps?.length) {
+    if (!map || compact || !isNavMode || routeMode === 'transit' || !routeInfo?.steps?.length) {
       nextSrc?.setData(EMPTY_FC);
       return;
     }
@@ -1936,7 +2610,7 @@ export function UnifiedCityMap({
     })
       .setLngLat(arrowPos)
       .addTo(map);
-  }, [isNavMode, routeInfo?.steps, activeStepIdx, compact]);
+  }, [isNavMode, routeMode, routeInfo?.steps, activeStepIdx, compact]);
 
   // 6. Smoothly center camera in the exact VISIBLE map region (never hidden under Cards or Sheet!)
   useEffect(() => {
@@ -2072,10 +2746,114 @@ export function UnifiedCityMap({
     });
   };
 
-  const handleExitNavigation = () => {
-    setRouteMode(null);
+  // Switch immediately between route alternatives without refetching!
+  const handleSelectRouteOption = (idx: number) => {
+    const options = routeInfo?.options;
+    const map = mapRef.current;
+    if (!options || !options[idx] || !map) return;
+    setSelectedOptionIdx(idx);
+    setActiveStepIdx(0);
+    setExpandedTransitLegIds({});
+    const chosen = options[idx];
+    renderRouteOverlaysOnMap({
+      map,
+      options,
+      selectedIdx: idx,
+      isLiveNav: navPhase === 'active',
+      markersRef: transitMarkersRef,
+      routeCoordsRef,
+      onSelectOption: (nextIdx) => selectRouteOptionRef.current(nextIdx),
+    });
+    setRouteInfo((prev) =>
+      prev
+        ? {
+            ...prev,
+            durationMin: chosen.durationMin,
+            distanceKm: chosen.distanceKm,
+            steps: chosen.steps,
+            transitLegs: chosen.transitLegs,
+          }
+        : prev
+    );
+  };
+  selectRouteOptionRef.current = handleSelectRouteOption;
+
+  // Start Active Live Navigation (Phase 2: slim dock, 3D Follow, Wake Lock, Turn-by-Turn!)
+  const handleStartLiveNavigation = () => {
+    requestCompassPermission();
+    setNavPhase('active');
+    setRideMenuOpen(false);
+    setStepsExpanded(false);
+    setTransitSheetDetent('peek');
+    setTransitDragHeightPx(null);
+    setExpandedTransitLegIds({});
+    const map = mapRef.current;
+    if (map && routeInfo?.options?.length) {
+      renderRouteOverlaysOnMap({
+        map,
+        options: routeInfo.options,
+        selectedIdx: Math.min(selectedOptionIdx, routeInfo.options.length - 1),
+        isLiveNav: true,
+        markersRef: transitMarkersRef,
+        routeCoordsRef,
+        onSelectOption: (nextIdx) => selectRouteOptionRef.current(nextIdx),
+      });
+    }
+    if (map && effectiveGps && routeMode !== 'transit') {
+      const cam = getDynamicNavCamera(routeMode, liveGps?.speedKmh ?? 0);
+      setFollowCamera(true);
+      setIs3D(true);
+      if (headingConeRef.current) {
+        headingConeRef.current.style.transform = 'rotate(0deg)';
+        unwrappedConeDegRef.current = 0;
+      }
+      map.easeTo({
+        center: [effectiveGps.lng, effectiveGps.lat],
+        zoom: cam.zoom,
+        pitch: cam.pitch,
+        padding: { top: 150, bottom: 165, left: 20, right: 20 },
+        bearing: compassHeadingRef.current ?? effectiveGps.heading ?? 0,
+        duration: 650,
+        essential: true,
+      });
+    }
+  };
+
+  // Exit Active Live Navigation -> back to Route Preview (Phase 1) so user can pick another mode/route OR tap Back!
+  const handleStopLiveNavigation = () => {
+    setNavPhase('preview');
     setFollowCamera(false);
     setStepsExpanded(false);
+    setVoiceEnabled(false);
+    setAudioMenuOpen(false);
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      window.speechSynthesis.cancel();
+    }
+    const map = mapRef.current;
+    if (map && routeInfo?.options?.length) {
+      renderRouteOverlaysOnMap({
+        map,
+        options: routeInfo.options,
+        selectedIdx: Math.min(selectedOptionIdx, routeInfo.options.length - 1),
+        isLiveNav: false,
+        markersRef: transitMarkersRef,
+        routeCoordsRef,
+        onSelectOption: (nextIdx) => selectRouteOptionRef.current(nextIdx),
+      });
+    }
+    handleShowRouteOverview();
+  };
+
+  // Close Route Preview completely -> back to previous screen / venue!
+  const handleExitNavigation = () => {
+    setRouteMode(null);
+    setNavPhase('preview');
+    setSelectedOptionIdx(0);
+    setFollowCamera(false);
+    setStepsExpanded(false);
+    setTransitSheetDetent('peek');
+    setTransitDragHeightPx(null);
+    setExpandedTransitLegIds({});
     setVoiceEnabled(false);
     setAudioMenuOpen(false);
     setRideMenuOpen(false);
@@ -2224,6 +3002,14 @@ export function UnifiedCityMap({
 
   const currentStep = routeInfo?.steps?.[activeStepIdx] || null;
   const nextStep = routeInfo?.steps?.[activeStepIdx + 1] || null;
+  const activeTransitLeg =
+    routeMode === 'transit' && routeInfo?.transitLegs
+      ? routeInfo.transitLegs[activeStepIdx] || routeInfo.transitLegs[0] || null
+      : null;
+  const nextTransitLeg =
+    routeMode === 'transit' && routeInfo?.transitLegs
+      ? routeInfo.transitLegs[activeStepIdx + 1] || null
+      : null;
 
   // Live distance countdown to upcoming maneuver when GPS is active
   const liveStepDistanceM = useMemo(() => {
@@ -2247,6 +3033,265 @@ export function UnifiedCityMap({
       transform: placeBelow ? 'translate(-50%, 0%)' : 'translate(-50%, -100%)',
     };
   }, [hoveredPin]);
+
+  const formatStopsWord = (cnt: number) => {
+    if (cnt === 1) {
+      if (language === 'de') return 'Station';
+      if (language === 'en') return 'stop';
+    }
+    return tp('Stationen');
+  };
+
+  const handleTransitDragStart = (clientY: number, captureTarget?: HTMLElement | null, pointerId?: number) => {
+    transitDragStartYRef.current = clientY;
+    const h = previewSheetRef.current?.getBoundingClientRect().height || 280;
+    transitDragStartHeightRef.current = h;
+    if (captureTarget && pointerId != null) {
+      try {
+        captureTarget.setPointerCapture(pointerId);
+      } catch {}
+    }
+  };
+
+  const handleTransitDragMove = (clientY: number) => {
+    const startY = transitDragStartYRef.current;
+    if (startY == null) return;
+    const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
+    const dy = clientY - startY;
+    const nextH = Math.max(
+      Math.round(vh * 0.28),
+      Math.min(Math.round(vh * 0.94), Math.round(transitDragStartHeightRef.current - dy))
+    );
+    setTransitDragHeightPx(nextH);
+  };
+
+  const handleTransitDragEnd = (clientY: number) => {
+    const startY = transitDragStartYRef.current;
+    transitDragStartYRef.current = null;
+    if (startY == null) {
+      setTransitDragHeightPx(null);
+      return;
+    }
+    const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
+    const dy = clientY - startY;
+    const endH = transitDragHeightPx ?? transitDragStartHeightRef.current;
+    const endRatio = endH / vh;
+    let nextDetent: 'peek' | 'half' | 'full' = transitSheetDetent;
+    if (dy < -160 || endRatio >= 0.78) {
+      nextDetent = 'full';
+    } else if (dy > 160 || endRatio < 0.43) {
+      nextDetent = 'peek';
+    } else if (dy < -24) {
+      nextDetent = transitSheetDetent === 'peek' ? 'half' : 'full';
+    } else if (dy > 24) {
+      nextDetent = transitSheetDetent === 'full' ? 'half' : 'peek';
+    }
+    setTransitSheetDetent(nextDetent);
+    setTransitDragHeightPx(null);
+  };
+
+  const handleTransitDragCancel = () => {
+    transitDragStartYRef.current = null;
+    setTransitDragHeightPx(null);
+  };
+
+  const renderTransitLegCard = (
+    leg: TransitLeg,
+    idx: number,
+    opts?: { active?: boolean; onJump?: () => void }
+  ) => {
+    if (leg.mode === 'WALK') {
+      return (
+        <div
+          key={`walk-${leg.id}`}
+          onClick={() => opts?.onJump?.()}
+          className={`px-2.5 py-1.5 rounded-xl border text-[11px] flex items-center justify-between gap-2 transition-colors ${
+            opts?.onJump ? 'cursor-pointer' : ''
+          } ${
+            opts?.active
+              ? 'bg-violet-600/20 border-violet-400/40 text-white'
+              : 'bg-white/[0.025] border-white/6 text-zinc-300'
+          }`}
+        >
+          <span className="inline-flex items-center gap-1.5 truncate">
+            <Footprints className="w-3 h-3 text-violet-400 shrink-0" />
+            <span className="font-medium text-zinc-200">{tp('Zu Fuß')}</span>
+            <span className="text-zinc-400 truncate">→ {leg.toName.replace(/^Wien\s+/, '')}</span>
+          </span>
+          <span className="text-[10px] text-zinc-400 shrink-0 tabular-nums">
+            {leg.durationMin} min{leg.distanceM ? ` · ${leg.distanceM} m` : ''}
+          </span>
+        </div>
+      );
+    }
+
+    const dep = leg.startTime
+      ? new Date(leg.startTime).toLocaleTimeString([], {
+          hour: '2-digit',
+          minute: '2-digit',
+        })
+      : '';
+    const arr = leg.endTime
+      ? new Date(leg.endTime).toLocaleTimeString([], {
+          hour: '2-digit',
+          minute: '2-digit',
+        })
+      : '';
+    const stopsCount = (leg.intermediateStops?.length ?? 0) + 1;
+    const isLegOpen = Boolean(expandedTransitLegIds[leg.id]);
+    const carTip =
+      leg.boardingPos === 'front'
+        ? tp('Vorne einsteigen')
+        : leg.boardingPos === 'back'
+          ? tp('Hinten einsteigen')
+          : leg.boardingPos === 'middle'
+            ? tp('Mittig einsteigen')
+            : '';
+    const nextDeps = leg.fromStopId
+      ? transitNextDeps[`${leg.fromStopId}_${leg.routeName}_${leg.headsign}`] || []
+      : [];
+
+    return (
+      <div
+        key={`detail-${leg.id}-${idx}`}
+        role="button"
+        tabIndex={0}
+        onClick={() => {
+          opts?.onJump?.();
+          setExpandedTransitLegIds((prev) => ({
+            ...prev,
+            [leg.id]: !prev[leg.id],
+          }));
+        }}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            opts?.onJump?.();
+            setExpandedTransitLegIds((prev) => ({
+              ...prev,
+              [leg.id]: !prev[leg.id],
+            }));
+          }
+        }}
+        className={`p-2 rounded-xl border text-[11px] space-y-1.5 transition-colors cursor-pointer select-none ${
+          isLegOpen || opts?.active
+            ? 'bg-white/[0.07] border-violet-400/35'
+            : 'bg-white/[0.04] hover:bg-white/[0.06] border-white/8'
+        }`}
+      >
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5 min-w-0">
+            <span
+              style={{ backgroundColor: leg.color }}
+              className="px-1.5 py-0.5 rounded text-[10px] font-extrabold text-white shrink-0"
+            >
+              {leg.routeName}
+            </span>
+            <span className="font-bold text-white truncate">
+              {leg.headsign ? `${tp('Richtung')} ${leg.headsign}` : leg.toName}
+            </span>
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <span className="text-zinc-300 font-semibold tabular-nums">
+              {dep}
+              {arr ? `–${arr}` : ''}
+            </span>
+            {isLegOpen ? (
+              <ChevronUp className="w-3.5 h-3.5 text-violet-400" />
+            ) : (
+              <ChevronDown className="w-3.5 h-3.5 text-zinc-400" />
+            )}
+          </div>
+        </div>
+
+        {!isLegOpen ? (
+          <div className="flex items-center flex-wrap gap-1.5 text-[10px] text-zinc-300">
+            <span>
+              {leg.fromName.replace(/^Wien\s+/, '')}
+              {leg.fromTrack ? ` (${tp('Bahnsteig')} ${leg.fromTrack})` : ''}
+            </span>
+            <span className="text-zinc-500">→</span>
+            <span className="font-semibold text-violet-300">
+              {tp('Aussteigen bei')} {leg.toName.replace(/^Wien\s+/, '')}
+              {leg.toTrack ? ` (${tp('Bahnsteig')} ${leg.toTrack})` : ''}
+            </span>
+            {stopsCount > 0 && (
+              <span className="text-zinc-500">
+                · {stopsCount} {formatStopsWord(stopsCount)}
+              </span>
+            )}
+          </div>
+        ) : (
+          <div className="ml-2 pl-3 border-l-2 space-y-2 py-0.5" style={{ borderColor: leg.color }}>
+            <div className="relative flex items-center justify-between gap-2 text-[10.5px]">
+              <span
+                className="absolute -left-[17px] w-2.5 h-2.5 rounded-full border-2 border-zinc-950"
+                style={{ backgroundColor: leg.color }}
+              />
+              <span className="font-bold text-white">
+                {leg.fromName.replace(/^Wien\s+/, '')}
+                {leg.fromTrack ? ` (${tp('Bahnsteig')} ${leg.fromTrack})` : ''}
+              </span>
+              {dep && <span className="font-mono text-zinc-300 tabular-nums">{dep}</span>}
+            </div>
+
+            {leg.intermediateStopDetails && leg.intermediateStopDetails.length > 0 ? (
+              leg.intermediateStopDetails.map((st, sIdx) => (
+                <div
+                  key={`${leg.id}-st-${sIdx}`}
+                  className="relative flex items-center justify-between gap-2 text-[10px] text-zinc-300"
+                >
+                  <span className="absolute -left-[16px] w-2 h-2 rounded-full bg-white border border-zinc-900" />
+                  <span className="truncate">{st.name}</span>
+                  {st.time && (
+                    <span className="font-mono text-zinc-500 tabular-nums shrink-0">{st.time}</span>
+                  )}
+                </div>
+              ))
+            ) : (
+              <div className="text-[10px] text-zinc-400">
+                {stopsCount} {formatStopsWord(stopsCount)} · {leg.durationMin} min
+              </div>
+            )}
+
+            <div className="relative flex items-center justify-between gap-2 text-[10.5px]">
+              <span
+                className="absolute -left-[17px] w-2.5 h-2.5 rounded-full bg-white border-2"
+                style={{ borderColor: leg.color }}
+              />
+              <span className="font-bold text-violet-300">
+                {tp('Aussteigen bei')} {leg.toName.replace(/^Wien\s+/, '')}
+                {leg.toTrack ? ` (${tp('Bahnsteig')} ${leg.toTrack})` : ''}
+              </span>
+              {arr && <span className="font-mono text-zinc-300 tabular-nums">{arr}</span>}
+            </div>
+          </div>
+        )}
+
+        {nextDeps.length > 0 && (
+          <div className="flex items-center flex-wrap gap-1 text-[10px] text-emerald-300/90">
+            <span className="font-semibold text-zinc-400">{tp('Nächste Abfahrten')}:</span>
+            <span className="font-mono tabular-nums text-emerald-300">{nextDeps.join(' · ')}</span>
+          </div>
+        )}
+
+        {(carTip || leg.exitHint) && (
+          <div className="flex items-center flex-wrap gap-1.5 pt-0.5">
+            {carTip && (
+              <span className="px-1.5 py-0.5 rounded-md bg-amber-500/15 border border-amber-400/30 text-[10px] font-semibold text-amber-300">
+                {carTip}
+              </span>
+            )}
+            {leg.exitHint && (
+              <span className="px-1.5 py-0.5 rounded-md bg-white/[0.06] text-[10px] text-zinc-300 truncate max-w-[200px]">
+                {tp('Ausgang')} {leg.exitHint}
+              </span>
+            )}
+          </div>
+        )}
+      </div>
+    );
+  };
 
   return (
     <div
@@ -2273,10 +3318,62 @@ export function UnifiedCityMap({
           </div>
 
           {/* ═══════════════════════════════════════════════════════════════════
-              MOBILE-ONLY TURN-BY-TURN LIVE NAVIGATION BANNER
-              (Dynamic Exit/Turn Countdown + Lane Guidance + Attached "Dann: ↪" Pill!)
+              MOBILE PHASE 1 (PREVIEW): Clean Top-Left "← Zurück" Pill (exits back to venue!)
              ═══════════════════════════════════════════════════════════════════ */}
-          {isNavMode && (
+          {isNavMode && !isLiveNavigating && (
+            <button
+              type="button"
+              onClick={handleExitNavigation}
+              className="lg:hidden absolute top-[max(0.75rem,var(--safe-top))] left-3 z-30 px-3.5 py-2 rounded-full bg-zinc-950/92 backdrop-blur-xl border border-white/15 text-white text-xs font-semibold inline-flex items-center gap-1.5 shadow-xl cursor-pointer"
+            >
+              <ArrowLeft className="w-4 h-4 text-violet-400" />
+              {t.common.back}
+            </button>
+          )}
+
+          {/* ═══════════════════════════════════════════════════════════════════
+              MOBILE PHASE 2 (ACTIVE LIVE NAV):
+              - Foot / Driving: Top Turn-by-Turn Banner + Lane Guidance
+              - Public Transit: Ultra-Slim Top Next-Cue Pill (Full Details Live at Bottom!)
+             ═══════════════════════════════════════════════════════════════════ */}
+          {isLiveNavigating && routeMode === 'transit' && activeTransitLeg && (
+            <div className="lg:hidden absolute top-[max(0.75rem,var(--safe-top))] inset-x-3 sm:inset-x-auto sm:left-1/2 sm:-translate-x-1/2 sm:w-[440px] z-30 pointer-events-none flex justify-center">
+              <div className="pointer-events-auto max-w-full px-3 py-2 rounded-full bg-zinc-950/92 backdrop-blur-xl border border-white/15 shadow-xl flex items-center gap-2 text-xs">
+                {activeTransitLeg.mode === 'WALK' ? (
+                  <>
+                    <span className="w-6 h-6 rounded-full bg-violet-600 text-white flex items-center justify-center shrink-0">
+                      <Footprints className="w-3.5 h-3.5" />
+                    </span>
+                    <span className="font-bold text-white truncate">
+                      {activeTransitLeg.durationMin}m {tp('Zu Fuß')} → {activeTransitLeg.toName.replace(/^Wien\s+/, '')}
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    <span
+                      style={{ backgroundColor: activeTransitLeg.color }}
+                      className="px-2 py-0.5 rounded-md text-[11px] font-extrabold text-white shrink-0 leading-tight"
+                    >
+                      {activeTransitLeg.routeName}
+                    </span>
+                    <span className="font-semibold text-white truncate">
+                      {tp('Aussteigen bei')} {activeTransitLeg.toName.replace(/^Wien\s+/, '')}
+                    </span>
+                    {activeTransitLeg.endTime && (
+                      <span className="text-zinc-400 font-mono tabular-nums shrink-0">
+                        {new Date(activeTransitLeg.endTime).toLocaleTimeString([], {
+                          hour: '2-digit',
+                          minute: '2-digit',
+                        })}
+                      </span>
+                    )}
+                  </>
+                )}
+              </div>
+            </div>
+          )}
+
+          {isLiveNavigating && routeMode !== 'transit' && (
             <div className="lg:hidden absolute top-[max(0.75rem,var(--safe-top))] inset-x-3 sm:inset-x-auto sm:left-1/2 sm:-translate-x-1/2 sm:w-[440px] z-30 flex flex-col">
               <button
                 type="button"
@@ -2284,19 +3381,34 @@ export function UnifiedCityMap({
                 className="w-full text-left rounded-2xl bg-zinc-950/96 backdrop-blur-2xl border border-violet-500/40 overflow-hidden shadow-2xl shadow-black/80 cursor-pointer"
               >
                 <div className="p-3 flex items-center gap-3">
-                  <div className="w-12 h-12 rounded-xl bg-violet-600 text-white flex items-center justify-center shrink-0 shadow-lg shadow-violet-600/40">
-                    {routeInfo?.loading && !currentStep ? (
-                      <Loader2 className="w-6 h-6 animate-spin" />
-                    ) : currentStep ? (
-                      <ManeuverIcon
-                        type={currentStep.type}
-                        modifier={currentStep.modifier}
-                        className="w-6 h-6"
-                      />
+                  {activeTransitLeg ? (
+                    activeTransitLeg.mode === 'WALK' ? (
+                      <div className="w-12 h-12 rounded-xl bg-violet-600 text-white flex items-center justify-center shrink-0 shadow-lg shadow-violet-600/40">
+                        <Footprints className="w-6 h-6" />
+                      </div>
                     ) : (
-                      <Navigation className="w-6 h-6" />
-                    )}
-                  </div>
+                      <div
+                        style={{ backgroundColor: activeTransitLeg.color }}
+                        className="w-12 h-12 rounded-xl text-white flex items-center justify-center shrink-0 shadow-lg font-extrabold text-sm tracking-tight px-1 text-center"
+                      >
+                        {activeTransitLeg.routeName}
+                      </div>
+                    )
+                  ) : (
+                    <div className="w-12 h-12 rounded-xl bg-violet-600 text-white flex items-center justify-center shrink-0 shadow-lg shadow-violet-600/40">
+                      {routeInfo?.loading && !currentStep ? (
+                        <Loader2 className="w-6 h-6 animate-spin" />
+                      ) : currentStep ? (
+                        <ManeuverIcon
+                          type={currentStep.type}
+                          modifier={currentStep.modifier}
+                          className="w-6 h-6"
+                        />
+                      ) : (
+                        <Navigation className="w-6 h-6" />
+                      )}
+                    </div>
+                  )}
 
                   <div className="min-w-0 flex-1">
                     {!effectiveGps && !allowCenterFallback ? (
@@ -2321,6 +3433,104 @@ export function UnifiedCityMap({
                       <div className="text-sm font-semibold text-zinc-200">
                         {tp('Route wird berechnet...')}
                       </div>
+                    ) : activeTransitLeg ? (
+                      activeTransitLeg.mode === 'WALK' ? (
+                        <>
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="text-lg font-extrabold text-white tracking-tight tabular-nums leading-none">
+                              {activeTransitLeg.durationMin} min
+                            </span>
+                            {activeTransitLeg.distanceM ? (
+                              <span className="text-xs font-semibold text-zinc-400">
+                                {formatMeters(activeTransitLeg.distanceM)}
+                              </span>
+                            ) : null}
+                            {effectiveGps && (
+                              <span className="text-[10px] font-semibold uppercase tracking-wider px-1.5 py-0.5 rounded-md bg-sky-500/15 text-sky-300 border border-sky-400/25">
+                                GPS
+                              </span>
+                            )}
+                          </div>
+                          <div className="mt-0.5 text-xs sm:text-sm font-semibold text-zinc-100 leading-snug truncate">
+                            {tp('Zu Fuß')} → {activeTransitLeg.toName.replace(/^Wien\s+/, '')}
+                          </div>
+                        </>
+                      ) : (
+                        (() => {
+                          const dep = activeTransitLeg.startTime
+                            ? new Date(activeTransitLeg.startTime).toLocaleTimeString([], {
+                                hour: '2-digit',
+                                minute: '2-digit',
+                              })
+                            : '';
+                          const arr = activeTransitLeg.endTime
+                            ? new Date(activeTransitLeg.endTime).toLocaleTimeString([], {
+                                hour: '2-digit',
+                                minute: '2-digit',
+                              })
+                            : '';
+                          const stopsCnt = (activeTransitLeg.intermediateStops?.length ?? 0) + 1;
+                          const tip =
+                            activeTransitLeg.boardingPos === 'front'
+                              ? tp('Vorne einsteigen')
+                              : activeTransitLeg.boardingPos === 'back'
+                                ? tp('Hinten einsteigen')
+                                : activeTransitLeg.boardingPos === 'middle'
+                                  ? tp('Mittig einsteigen')
+                                  : '';
+                          const deps = activeTransitLeg.fromStopId
+                            ? transitNextDeps[
+                                `${activeTransitLeg.fromStopId}_${activeTransitLeg.routeName}_${activeTransitLeg.headsign}`
+                              ] || []
+                            : [];
+                          return (
+                            <>
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                {dep && (
+                                  <span className="text-sm font-extrabold text-white tabular-nums leading-none">
+                                    {dep}
+                                    {arr ? `–${arr}` : ''}
+                                  </span>
+                                )}
+                                {activeTransitLeg.fromTrack && (
+                                  <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-white/10 text-zinc-200">
+                                    {tp('Bahnsteig')} {activeTransitLeg.fromTrack}
+                                  </span>
+                                )}
+                                <span className="text-[10px] font-semibold text-zinc-400">
+                                  · {stopsCnt} {formatStopsWord(stopsCnt)}
+                                </span>
+                              </div>
+                              <div className="mt-0.5 text-xs sm:text-sm font-bold text-white leading-snug truncate">
+                                {activeTransitLeg.headsign
+                                  ? `${tp('Richtung')} ${activeTransitLeg.headsign}`
+                                  : activeTransitLeg.toName}
+                              </div>
+                              <div className="mt-1 flex items-center flex-wrap gap-1 text-[10px]">
+                                <span className="text-violet-300 font-semibold">
+                                  {tp('Aussteigen bei')} {activeTransitLeg.toName.replace(/^Wien\s+/, '')}
+                                  {activeTransitLeg.toTrack ? ` (${tp('Bahnsteig')} ${activeTransitLeg.toTrack})` : ''}
+                                </span>
+                                {tip && (
+                                  <span className="px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-400/30 text-amber-300 font-semibold">
+                                    {tip}
+                                  </span>
+                                )}
+                                {activeTransitLeg.exitHint && (
+                                  <span className="px-1.5 py-0.5 rounded bg-white/10 text-zinc-200">
+                                    {tp('Ausgang')} {activeTransitLeg.exitHint}
+                                  </span>
+                                )}
+                                {deps.length > 0 && (
+                                  <span className="text-emerald-300 font-mono tabular-nums">
+                                    · {deps.slice(0, 3).join(' · ')}
+                                  </span>
+                                )}
+                              </div>
+                            </>
+                          );
+                        })()
+                      )
                     ) : currentStep ? (
                       <>
                         <div className="flex items-center gap-2 flex-wrap">
@@ -2429,19 +3639,42 @@ export function UnifiedCityMap({
                   )}
               </button>
 
-              {/* Google-Maps-Style Attached "Dann: ↪" Next-Step Pill tucked under top-left! */}
-              {nextStep && !stepsExpanded && (
-                <div className="self-start ml-2 -mt-[1px] px-3 py-1.5 rounded-b-xl bg-zinc-900/95 backdrop-blur-xl border border-t-0 border-violet-500/35 shadow-xl inline-flex items-center gap-2 text-xs font-bold text-zinc-100">
-                  <span className="text-zinc-400 font-semibold">{tp('Danach')}:</span>
-                  <ManeuverIcon
-                    type={nextStep.type}
-                    modifier={nextStep.modifier}
-                    className="w-4 h-4 text-violet-300"
-                  />
+              {/* Google-Maps-Style Attached "Danach:" Next-Step Pill tucked under top-left! */}
+              {(nextTransitLeg || nextStep) && !stepsExpanded && (
+                <div className="self-start ml-2 -mt-[1px] px-3 py-1.5 rounded-b-xl bg-zinc-900/95 backdrop-blur-xl border border-t-0 border-violet-500/35 shadow-xl inline-flex items-center gap-2 text-xs font-bold text-zinc-100 max-w-[92%]">
+                  <span className="text-zinc-400 font-semibold shrink-0">{tp('Danach')}:</span>
+                  {nextTransitLeg ? (
+                    nextTransitLeg.mode === 'WALK' ? (
+                      <span className="inline-flex items-center gap-1.5 truncate text-zinc-200">
+                        <Footprints className="w-3.5 h-3.5 text-violet-300 shrink-0" />
+                        <span className="truncate">
+                          {nextTransitLeg.durationMin}m → {nextTransitLeg.toName.replace(/^Wien\s+/, '')}
+                        </span>
+                      </span>
+                    ) : (
+                      <span className="inline-flex items-center gap-1.5 truncate">
+                        <span
+                          style={{ backgroundColor: nextTransitLeg.color }}
+                          className="px-1.5 py-0.5 rounded text-[10px] font-extrabold text-white shrink-0 leading-none"
+                        >
+                          {nextTransitLeg.routeName}
+                        </span>
+                        <span className="truncate">
+                          {nextTransitLeg.toName.replace(/^Wien\s+/, '')}
+                        </span>
+                      </span>
+                    )
+                  ) : nextStep ? (
+                    <ManeuverIcon
+                      type={nextStep.type}
+                      modifier={nextStep.modifier}
+                      className="w-4 h-4 text-violet-300"
+                    />
+                  ) : null}
                 </div>
               )}
 
-              {/* Expandable Full Step-by-Step List */}
+              {/* Expandable Full Step-by-Step List (Driving & Foot Navigation) */}
               {stepsExpanded && routeInfo && routeInfo.steps.length > 0 && (
                 <div className="max-h-60 overflow-y-auto rounded-2xl bg-zinc-950/95 backdrop-blur-2xl border border-white/12 divide-y divide-white/[0.06] shadow-2xl">
                   {routeInfo.steps.map((st, idx) => (
@@ -2646,9 +3879,15 @@ export function UnifiedCityMap({
           {activeVenue?.lat != null && activeVenue?.lng != null && (
             <>
               {isNavMode ? (
-                <div className="absolute inset-x-3 bottom-[max(0.75rem,var(--safe-bottom))] sm:inset-x-auto sm:left-1/2 sm:-translate-x-1/2 sm:w-[440px] lg:left-auto lg:translate-x-0 lg:right-4 lg:bottom-4 lg:w-[390px] z-30 flex flex-col gap-2">
-                  {/* Arrival Banner (< 50m from venue door — Mobile only!) */}
-                  {isArrivedAtVenue && (
+                <div
+                  className={`absolute inset-x-3 bottom-[max(0.75rem,var(--safe-bottom))] sm:inset-x-auto sm:left-1/2 sm:-translate-x-1/2 sm:w-[440px] lg:left-auto lg:translate-x-0 lg:right-4 lg:bottom-4 lg:w-[390px] flex flex-col gap-2 ${
+                    transitSheetDetent !== 'peek' && routeMode === 'transit' && (!rideMenuOpen || isLiveNavigating)
+                      ? 'z-40'
+                      : 'z-30'
+                  }`}
+                >
+                  {/* Arrival Banner (< 50m from venue door — Mobile Active Nav only!) */}
+                  {isLiveNavigating && isArrivedAtVenue && (
                     <div className="lg:hidden rounded-2xl bg-emerald-950/95 backdrop-blur-2xl border border-emerald-400/40 p-3 shadow-2xl flex items-center justify-between gap-2.5">
                       <div className="flex items-center gap-2.5 min-w-0">
                         <span className="w-9 h-9 rounded-xl bg-emerald-500/20 text-emerald-300 flex items-center justify-center shrink-0">
@@ -2678,8 +3917,8 @@ export function UnifiedCityMap({
                     </div>
                   )}
 
-                  {/* Live Speedometer (km/h) & EU Speed Limit Sign in Driving Mode (Mobile only!) */}
-                  {routeMode === 'driving' && (
+                  {/* Live Speedometer (km/h) & EU Speed Limit Sign in Driving Mode (Mobile Active Nav only!) */}
+                  {isLiveNavigating && routeMode === 'driving' && (
                     <div className="lg:hidden flex items-center gap-2 self-start">
                       <div
                         className={`px-3 py-1.5 rounded-2xl backdrop-blur-xl border shadow-xl flex items-baseline gap-1 transition-colors ${
@@ -2706,115 +3945,478 @@ export function UnifiedCityMap({
                     </div>
                   )}
 
-                  {/* Quick Floating Action Pills: Zentrieren + Übersicht + ETA Teilen (Mobile only!) */}
-                  <div className="lg:hidden flex items-center gap-1.5 flex-wrap">
-                    <button
-                      type="button"
-                      onClick={handleLocateMe}
-                      className={`px-3 py-1.5 rounded-full backdrop-blur-xl border text-xs font-semibold inline-flex items-center gap-1.5 shadow-xl transition-colors cursor-pointer ${
-                        followCamera
-                          ? 'bg-sky-500/25 border-sky-400/50 text-sky-200'
-                          : 'bg-zinc-950/92 border-white/15 text-zinc-200 hover:text-white'
-                      }`}
-                    >
-                      <LocateFixed className="w-3.5 h-3.5 text-sky-400" />
-                      {tp('Zentrieren')}
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={handleShowRouteOverview}
-                      className="px-3 py-1.5 rounded-full bg-zinc-950/92 backdrop-blur-xl border border-white/15 text-zinc-200 hover:text-white text-xs font-semibold inline-flex items-center gap-1.5 shadow-xl transition-colors cursor-pointer"
-                    >
-                      <MapIcon className="w-3.5 h-3.5 text-violet-400" />
-                      {tp('Übersicht')}
-                    </button>
-
-                    {routeInfo && routeInfo.durationMin > 0 && (
+                  {/* Quick Floating Action Pills: Zentrieren + Übersicht + ETA Teilen (Mobile Active Nav only!) */}
+                  {isLiveNavigating && (
+                    <div className="lg:hidden flex items-center gap-1.5 flex-wrap">
                       <button
                         type="button"
-                        onClick={handleShareEta}
-                        className="ml-auto px-3 py-1.5 rounded-full bg-zinc-950/92 backdrop-blur-xl border border-white/15 text-zinc-200 hover:text-white text-xs font-semibold inline-flex items-center gap-1.5 shadow-xl transition-colors cursor-pointer"
+                        onClick={handleLocateMe}
+                        className={`px-3 py-1.5 rounded-full backdrop-blur-xl border text-xs font-semibold inline-flex items-center gap-1.5 shadow-xl transition-colors cursor-pointer ${
+                          followCamera
+                            ? 'bg-sky-500/25 border-sky-400/50 text-sky-200'
+                            : 'bg-zinc-950/92 border-white/15 text-zinc-200 hover:text-white'
+                        }`}
                       >
-                        <Share2 className="w-3.5 h-3.5 text-amber-400" />
-                        {tp('ETA teilen')}
+                        <LocateFixed className="w-3.5 h-3.5 text-sky-400" />
+                        {tp('Zentrieren')}
                       </button>
-                    )}
-                  </div>
 
-                  <div className="rounded-2xl bg-zinc-950/95 backdrop-blur-2xl border border-white/15 p-3 shadow-2xl shadow-black/80 flex flex-col gap-2.5">
-                    {/* Top Row: ETA, Distance & Exit Button (Zero flicker while switching modes!) */}
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="min-w-0">
-                        {!effectiveGps && !allowCenterFallback ? (
-                          <div className="space-y-1">
-                            <div className="text-sm font-bold text-white inline-flex items-center gap-2">
-                              {gpsStatus === 'denied' ? (
-                                tp('Standort nicht freigegeben')
-                              ) : (
-                                <>
-                                  <Loader2 className="w-4 h-4 animate-spin text-sky-400 shrink-0" />
-                                  {tp('Suche GPS-Signal...')}
-                                </>
-                              )}
-                            </div>
-                            <div className="flex items-center gap-2 flex-wrap">
-                              <span className="text-xs text-zinc-400 truncate">{activeVenue.name}</span>
-                              <button
-                                type="button"
-                                onClick={() => setAllowCenterFallback(true)}
-                                className="text-[11px] font-semibold text-violet-400 hover:text-violet-300 underline underline-offset-2 cursor-pointer"
-                              >
-                                {tp('Ab Zentrum planen')}
-                              </button>
-                            </div>
-                          </div>
-                        ) : (
-                          <>
-                            <div
-                              className={`flex items-baseline gap-2 transition-opacity duration-200 ${
-                                routeInfo?.loading ? 'opacity-60' : 'opacity-100'
-                              }`}
-                            >
-                              <span className="text-xl font-extrabold text-white tracking-tight inline-flex items-center gap-1.5">
-                                {routeInfo && routeInfo.durationMin > 0 ? `${routeInfo.durationMin} min` : '…'}
-                                {routeInfo?.loading && (
-                                  <Loader2 className="w-3.5 h-3.5 animate-spin text-violet-400" />
-                                )}
+                      <button
+                        type="button"
+                        onClick={handleShowRouteOverview}
+                        className="px-3 py-1.5 rounded-full bg-zinc-950/92 backdrop-blur-xl border border-white/15 text-zinc-200 hover:text-white text-xs font-semibold inline-flex items-center gap-1.5 shadow-xl transition-colors cursor-pointer"
+                      >
+                        <MapIcon className="w-3.5 h-3.5 text-violet-400" />
+                        {tp('Übersicht')}
+                      </button>
+
+                      {routeInfo && routeInfo.durationMin > 0 && (
+                        <button
+                          type="button"
+                          onClick={handleShareEta}
+                          className="ml-auto px-3 py-1.5 rounded-full bg-zinc-950/92 backdrop-blur-xl border border-white/15 text-zinc-200 hover:text-white text-xs font-semibold inline-flex items-center gap-1.5 shadow-xl transition-colors cursor-pointer"
+                        >
+                          <Share2 className="w-3.5 h-3.5 text-amber-400" />
+                          {tp('ETA teilen')}
+                        </button>
+                      )}
+                    </div>
+                  )}
+
+                  {/* ═══════════════════════════════════════════════════════════
+                      PHASE 2 (ACTIVE NAV):
+                      - Transit: 3-Stage Draggable Bottom Sheet (all exit/platform/boarding details right under your thumb!)
+                      - Foot/Driving: Ultra-Slim 1-Row Bottom Dock (Max Map Real Estate!)
+                     ═══════════════════════════════════════════════════════════ */}
+                  {isLiveNavigating ? (
+                    routeMode === 'transit' && routeInfo?.transitLegs && routeInfo.transitLegs.length > 0 ? (
+                      <div
+                        ref={previewSheetRef}
+                        style={
+                          transitDragHeightPx != null ? { height: `${transitDragHeightPx}px` } : undefined
+                        }
+                        className={`rounded-2xl bg-zinc-950/96 backdrop-blur-2xl border border-white/15 px-3.5 py-2.5 shadow-2xl shadow-black/80 flex flex-col gap-2 overflow-hidden ${
+                          transitDragHeightPx == null ? 'transition-[height,max-height] duration-200 ease-out' : ''
+                        } ${
+                          transitDragHeightPx != null
+                            ? ''
+                            : transitSheetDetent === 'full'
+                              ? 'h-[calc(100dvh-1.75rem)] lg:h-[82vh]'
+                              : transitSheetDetent === 'half'
+                                ? 'h-[58dvh]'
+                                : ''
+                        }`}
+                      >
+                        {/* Drag Handle Pill (bottom / middle / full top) */}
+                        <div
+                          onPointerDown={(e) =>
+                            handleTransitDragStart(e.clientY, e.currentTarget as HTMLElement, e.pointerId)
+                          }
+                          onPointerMove={(e) => handleTransitDragMove(e.clientY)}
+                          onPointerUp={(e) => handleTransitDragEnd(e.clientY)}
+                          onPointerCancel={handleTransitDragCancel}
+                          className="shrink-0 flex items-center justify-center py-1.5 -mt-1 -mb-1 select-none touch-none cursor-ns-resize"
+                        >
+                          <div className="w-11 h-1.5 rounded-full bg-white/30 hover:bg-white/45 transition-colors" />
+                        </div>
+
+                        {/* Summary Header + Beenden (also draggable!) */}
+                        <div
+                          onPointerDown={(e) => {
+                            if ((e.target as HTMLElement).closest('button, a')) return;
+                            handleTransitDragStart(e.clientY);
+                          }}
+                          onPointerMove={(e) => handleTransitDragMove(e.clientY)}
+                          onPointerUp={(e) => handleTransitDragEnd(e.clientY)}
+                          onPointerCancel={handleTransitDragCancel}
+                          className="shrink-0 flex items-center justify-between gap-2 touch-none select-none"
+                        >
+                          <div className="min-w-0">
+                            <div className="flex items-baseline gap-2">
+                              <span className="text-xl font-extrabold text-white tracking-tight">
+                                {routeInfo.durationMin > 0 ? `${routeInfo.durationMin} min` : '…'}
                               </span>
-                              {routeInfo && routeInfo.distanceKm > 0 && (
+                              {routeInfo.distanceKm > 0 && (
                                 <span className="text-xs font-medium text-zinc-400">
                                   {routeInfo.distanceKm.toFixed(1).replace('.', ',')} km
-                                  {arrivalTimeLabel ? ` · ${tp('Ankunft')} ${arrivalTimeLabel}` : ''}
+                                  {arrivalTimeLabel ? ` · ${arrivalTimeLabel}` : ''}
                                 </span>
                               )}
                             </div>
-                            <div className="text-xs text-zinc-400 truncate">
-                              {activeVenue.name}
-                              {routeInfo?.fromCenter ? ` · ${tp('ab Zentrum')}` : ''}
-                            </div>
-                          </>
-                        )}
+                            <div className="text-[11px] text-zinc-400 truncate">{activeVenue.name}</div>
+                          </div>
+
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            {routeInfo.transitLegs.length > 1 && (
+                              <div className="inline-flex items-center rounded-xl bg-white/[0.05] border border-white/10 overflow-hidden">
+                                <button
+                                  type="button"
+                                  disabled={activeStepIdx <= 0}
+                                  onClick={() => {
+                                    const nextIdx = Math.max(0, activeStepIdx - 1);
+                                    setActiveStepIdx(nextIdx);
+                                    const leg = routeInfo.transitLegs?.[nextIdx];
+                                    if (leg?.fromCoord) {
+                                      setFollowCamera(false);
+                                      mapRef.current?.easeTo({ center: leg.fromCoord, zoom: 15.6, duration: 450 });
+                                    }
+                                  }}
+                                  aria-label="Previous leg"
+                                  className="h-9 px-2 text-zinc-300 hover:text-white disabled:opacity-30 cursor-pointer disabled:cursor-default"
+                                >
+                                  <ArrowLeft className="w-3.5 h-3.5" />
+                                </button>
+                                <span className="text-[10px] font-bold text-zinc-300 tabular-nums px-1">
+                                  {Math.min(activeStepIdx + 1, routeInfo.transitLegs.length)}/{routeInfo.transitLegs.length}
+                                </span>
+                                <button
+                                  type="button"
+                                  disabled={activeStepIdx >= routeInfo.transitLegs.length - 1}
+                                  onClick={() => {
+                                    const nextIdx = Math.min(routeInfo.transitLegs!.length - 1, activeStepIdx + 1);
+                                    setActiveStepIdx(nextIdx);
+                                    const leg = routeInfo.transitLegs?.[nextIdx];
+                                    if (leg?.fromCoord) {
+                                      setFollowCamera(false);
+                                      mapRef.current?.easeTo({ center: leg.fromCoord, zoom: 15.6, duration: 450 });
+                                    }
+                                  }}
+                                  aria-label="Next leg"
+                                  className="h-9 px-2 text-zinc-300 hover:text-white disabled:opacity-30 cursor-pointer disabled:cursor-default"
+                                >
+                                  <ArrowLeft className="w-3.5 h-3.5 rotate-180" />
+                                </button>
+                              </div>
+                            )}
+
+                            <button
+                              type="button"
+                              onClick={handleStopLiveNavigation}
+                              className="h-9 px-3 rounded-xl bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/35 text-rose-300 text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                            >
+                              <X className="w-3.5 h-3.5" />
+                              {tp('Beenden')}
+                            </button>
+                          </div>
+                        </div>
+
+                        {/* Active Step + Scrollable All Legs / Stops Timeline right at Bottom */}
+                        <div
+                          className={`min-h-0 flex-1 overflow-y-auto space-y-1.5 pr-0.5 pt-1.5 border-t border-white/10 ${
+                            transitSheetDetent === 'peek' && transitDragHeightPx == null ? 'max-h-44' : ''
+                          }`}
+                        >
+                          {routeInfo.transitLegs
+                            .map((leg, idx) => ({ leg, idx }))
+                            .filter(({ idx }) =>
+                              transitSheetDetent === 'peek' && transitDragHeightPx == null
+                                ? idx === activeStepIdx
+                                : true
+                            )
+                            .map(({ leg, idx }) =>
+                              renderTransitLegCard(leg, idx, {
+                                active: idx === activeStepIdx,
+                                onJump: () => {
+                                  setActiveStepIdx(idx);
+                                  if (leg.fromCoord) {
+                                    setFollowCamera(false);
+                                    mapRef.current?.easeTo({
+                                      center: leg.fromCoord,
+                                      zoom: 15.6,
+                                      duration: 450,
+                                    });
+                                  }
+                                },
+                              })
+                            )}
+                        </div>
+                      </div>
+                    ) : (
+                    <div className="rounded-2xl bg-zinc-950/95 backdrop-blur-2xl border border-white/15 px-3.5 py-2.5 shadow-2xl shadow-black/80 flex items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="flex items-baseline gap-2">
+                          <span className="text-xl font-extrabold text-white tracking-tight">
+                            {routeInfo && routeInfo.durationMin > 0 ? `${routeInfo.durationMin} min` : '…'}
+                          </span>
+                          {routeInfo && routeInfo.distanceKm > 0 && (
+                            <span className="text-xs font-medium text-zinc-400">
+                              {routeInfo.distanceKm.toFixed(1).replace('.', ',')} km
+                              {arrivalTimeLabel ? ` · ${arrivalTimeLabel}` : ''}
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-[11px] text-zinc-400 truncate">{activeVenue.name}</div>
                       </div>
 
-                      <button
-                        type="button"
-                        onClick={handleExitNavigation}
-                        className="px-3.5 py-2 rounded-xl bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/35 text-rose-300 text-xs font-bold inline-flex items-center gap-1.5 shrink-0 transition-colors cursor-pointer"
-                      >
-                        <X className="w-3.5 h-3.5" />
-                        {tp('Beenden')}
-                      </button>
-                    </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        {/* Audio & Vibration Controls Popover */}
+                        <div className="relative flex items-center">
+                          {audioMenuOpen && (
+                            <div className="absolute bottom-11 right-0 w-64 rounded-2xl bg-zinc-950/98 backdrop-blur-2xl border border-white/15 p-3.5 shadow-2xl shadow-black/85 space-y-3 z-40">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-xs font-semibold text-zinc-200 inline-flex items-center gap-1.5">
+                                  {voiceEnabled && navVolume > 0 ? (
+                                    <Volume2 className="w-3.5 h-3.5 text-violet-400" />
+                                  ) : (
+                                    <VolumeX className="w-3.5 h-3.5 text-zinc-500" />
+                                  )}
+                                  {tp('Sprachansagen')}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setVoiceEnabled((v) => {
+                                      const next = !v;
+                                      if (next) {
+                                        if (navVolume === 0) setNavVolume(0.8);
+                                        lastSpokenStepRef.current = '';
+                                      } else if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+                                        window.speechSynthesis.cancel();
+                                      }
+                                      return next;
+                                    });
+                                  }}
+                                  className={`w-10 h-5 rounded-full transition-colors p-0.5 cursor-pointer ${
+                                    voiceEnabled && navVolume > 0 ? 'bg-violet-600' : 'bg-white/15'
+                                  }`}
+                                >
+                                  <span
+                                    className={`block w-4 h-4 rounded-full bg-white shadow transition-transform ${
+                                      voiceEnabled && navVolume > 0 ? 'translate-x-5' : 'translate-x-0'
+                                    }`}
+                                  />
+                                </button>
+                              </div>
+                              <div className="space-y-1.5">
+                                <div className="flex items-center justify-between text-[11px] text-zinc-400">
+                                  <span>{tp('Lautstärke')}</span>
+                                  <span className="font-semibold text-zinc-200">
+                                    {Math.round((voiceEnabled ? navVolume : 0) * 100)} %
+                                  </span>
+                                </div>
+                                <input
+                                  type="range"
+                                  min={0}
+                                  max={100}
+                                  step={1}
+                                  value={Math.round((voiceEnabled ? navVolume : 0) * 100)}
+                                  onChange={(e) => {
+                                    const nextVol = Number(e.target.value) / 100;
+                                    setNavVolume(nextVol);
+                                    if (nextVol > 0 && !voiceEnabled) {
+                                      setVoiceEnabled(true);
+                                      lastSpokenStepRef.current = '';
+                                    } else if (nextVol === 0) {
+                                      setVoiceEnabled(false);
+                                      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+                                        window.speechSynthesis.cancel();
+                                      }
+                                    }
+                                  }}
+                                  className="w-full h-1.5 rounded-lg appearance-none bg-white/15 accent-violet-500 cursor-pointer"
+                                />
+                              </div>
+                              <div className="pt-2 border-t border-white/10 flex items-center justify-between gap-2">
+                                <span className="text-xs font-semibold text-zinc-200 inline-flex items-center gap-1.5">
+                                  <Vibrate
+                                    className={`w-3.5 h-3.5 ${
+                                      hapticsEnabled ? 'text-violet-400' : 'text-zinc-500'
+                                    }`}
+                                  />
+                                  {tp('Vibrationen')}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setHapticsEnabled((prev) => {
+                                      const next = !prev;
+                                      if (next) {
+                                        hapticTap('light');
+                                        if (typeof navigator !== 'undefined' && 'vibrate' in navigator) {
+                                          navigator.vibrate(45);
+                                        }
+                                      }
+                                      return next;
+                                    });
+                                  }}
+                                  className={`w-10 h-5 rounded-full transition-colors p-0.5 cursor-pointer ${
+                                    hapticsEnabled ? 'bg-violet-600' : 'bg-white/15'
+                                  }`}
+                                >
+                                  <span
+                                    className={`block w-4 h-4 rounded-full bg-white shadow transition-transform ${
+                                      hapticsEnabled ? 'translate-x-5' : 'translate-x-0'
+                                    }`}
+                                  />
+                                </button>
+                              </div>
+                            </div>
+                          )}
 
-                    {/* Bottom Row: Mode Switcher + Uber/Bolt Ride Popover + Voice/Haptics */}
-                    <div className="flex items-center justify-between gap-1.5 pt-2 border-t border-white/10">
-                      <div className="flex items-center gap-1 flex-wrap">
+                          <button
+                            type="button"
+                            onClick={() => setAudioMenuOpen((v) => !v)}
+                            aria-label={tp('Sprachansagen')}
+                            className={`h-9 px-2.5 rounded-xl border flex items-center gap-1.5 text-xs font-semibold transition-colors cursor-pointer ${
+                              audioMenuOpen || (voiceEnabled && navVolume > 0)
+                                ? 'bg-violet-600/25 border-violet-400/40 text-violet-300'
+                                : 'bg-white/5 border-white/10 text-zinc-400 hover:text-white'
+                            }`}
+                          >
+                            {voiceEnabled && navVolume > 0 ? (
+                              <Volume2 className="w-4 h-4" />
+                            ) : (
+                              <VolumeX className="w-4 h-4" />
+                            )}
+                            {hapticsEnabled && <Vibrate className="w-3.5 h-3.5 opacity-80" />}
+                          </button>
+                        </div>
+
+                        {/* Beenden -> returns to Phase 1 (Route Preview) so you can change mode/route OR go back! */}
                         <button
                           type="button"
-                          onClick={() => setRouteMode('foot')}
+                          onClick={handleStopLiveNavigation}
+                          className="h-9 px-3.5 rounded-xl bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/35 text-rose-300 text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                          {tp('Beenden')}
+                        </button>
+                      </div>
+                    </div>
+                    )
+                  ) : (
+                    /* ═══════════════════════════════════════════════════════════
+                       PHASE 1 (ROUTE PREVIEW): Pick Mode, Pick Route Alternative, Start Navigation!
+                       ═══════════════════════════════════════════════════════════ */
+                    <div
+                      ref={previewSheetRef}
+                      style={
+                        routeMode === 'transit' && !rideMenuOpen && transitDragHeightPx != null
+                          ? { height: `${transitDragHeightPx}px` }
+                          : undefined
+                      }
+                      className={`rounded-2xl bg-zinc-950/96 backdrop-blur-2xl border border-white/15 p-3 shadow-2xl shadow-black/80 flex flex-col gap-2.5 overflow-hidden ${
+                        transitDragHeightPx == null ? 'transition-[height,max-height] duration-200 ease-out' : ''
+                      } ${
+                        routeMode === 'transit' && !rideMenuOpen
+                          ? transitDragHeightPx != null
+                            ? ''
+                            : transitSheetDetent === 'full'
+                              ? 'h-[calc(100dvh-1.75rem)] lg:h-[82vh]'
+                              : transitSheetDetent === 'half'
+                                ? 'h-[58dvh]'
+                                : ''
+                          : ''
+                      }`}
+                    >
+                      {/* Pure Drag Handle Pill (Public Transit — 3 snap points: bottom / middle / full top, drag only!) */}
+                      {routeMode === 'transit' && !rideMenuOpen && routeInfo?.transitLegs && routeInfo.transitLegs.length > 0 && (
+                        <div
+                          onPointerDown={(e) =>
+                            handleTransitDragStart(e.clientY, e.currentTarget as HTMLElement, e.pointerId)
+                          }
+                          onPointerMove={(e) => handleTransitDragMove(e.clientY)}
+                          onPointerUp={(e) => handleTransitDragEnd(e.clientY)}
+                          onPointerCancel={handleTransitDragCancel}
+                          className="shrink-0 flex items-center justify-center py-2 -mt-1.5 -mb-1 select-none touch-none cursor-ns-resize"
+                        >
+                          <div className="w-11 h-1.5 rounded-full bg-white/30 hover:bg-white/45 transition-colors" />
+                        </div>
+                      )}
+
+                      {/* Header Row: Venue Name / GPS Status & Close (also draggable across 3 snap points!) */}
+                      <div
+                        onPointerDown={(e) => {
+                          if (routeMode !== 'transit' || rideMenuOpen) return;
+                          if ((e.target as HTMLElement).closest('button, a')) return;
+                          handleTransitDragStart(e.clientY);
+                        }}
+                        onPointerMove={(e) => {
+                          if (routeMode === 'transit' && !rideMenuOpen) handleTransitDragMove(e.clientY);
+                        }}
+                        onPointerUp={(e) => {
+                          if (routeMode === 'transit' && !rideMenuOpen) handleTransitDragEnd(e.clientY);
+                        }}
+                        onPointerCancel={handleTransitDragCancel}
+                        className={`shrink-0 flex items-center justify-between gap-2 ${
+                          routeMode === 'transit' && !rideMenuOpen ? 'touch-none select-none' : ''
+                        }`}
+                      >
+                        <div className="min-w-0">
+                          {!effectiveGps && !allowCenterFallback ? (
+                            <div className="space-y-1">
+                              <div className="text-sm font-bold text-white inline-flex items-center gap-2">
+                                {gpsStatus === 'denied' ? (
+                                  tp('Standort nicht freigegeben')
+                                ) : (
+                                  <>
+                                    <Loader2 className="w-4 h-4 animate-spin text-sky-400 shrink-0" />
+                                    {tp('Suche GPS-Signal...')}
+                                  </>
+                                )}
+                              </div>
+                              <div className="flex items-center gap-2 flex-wrap">
+                                <span className="text-xs text-zinc-400 truncate">{activeVenue.name}</span>
+                                <button
+                                  type="button"
+                                  onClick={() => setAllowCenterFallback(true)}
+                                  className="text-[11px] font-semibold text-violet-400 hover:text-violet-300 underline underline-offset-2 cursor-pointer"
+                                >
+                                  {tp('Ab Zentrum planen')}
+                                </button>
+                              </div>
+                            </div>
+                          ) : (
+                            <>
+                              <div
+                                className={`flex items-baseline gap-2 transition-opacity duration-200 ${
+                                  routeInfo?.loading ? 'opacity-60' : 'opacity-100'
+                                }`}
+                              >
+                                <span className="text-xl font-extrabold text-white tracking-tight inline-flex items-center gap-1.5">
+                                  {routeInfo && routeInfo.durationMin > 0 ? `${routeInfo.durationMin} min` : '…'}
+                                  {routeInfo?.loading && (
+                                    <Loader2 className="w-3.5 h-3.5 animate-spin text-violet-400" />
+                                  )}
+                                </span>
+                                {routeInfo && routeInfo.distanceKm > 0 && (
+                                  <span className="text-xs font-medium text-zinc-400">
+                                    {routeInfo.distanceKm.toFixed(1).replace('.', ',')} km
+                                    {arrivalTimeLabel ? ` · ${tp('Ankunft')} ${arrivalTimeLabel}` : ''}
+                                  </span>
+                                )}
+                              </div>
+                              <div className="text-xs text-zinc-400 truncate">
+                                {activeVenue.name}
+                                {routeInfo?.fromCenter ? ` · ${tp('ab Zentrum')}` : ''}
+                              </div>
+                            </>
+                          )}
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={handleExitNavigation}
+                          className="px-3 py-1.5 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] border border-white/10 text-zinc-300 hover:text-white text-xs font-semibold inline-flex items-center gap-1 shrink-0 transition-colors cursor-pointer"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                          <span className="hidden lg:inline">{tp('Beenden')}</span>
+                        </button>
+                      </div>
+
+                      {/* Mode Selector Row: Zu Fuß | Auto | Öffis | Taxi */}
+                      <div className="shrink-0 flex items-center gap-1 flex-wrap pt-2 border-t border-white/10">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setRideMenuOpen(false);
+                            setTransitSheetDetent('peek');
+                            setTransitDragHeightPx(null);
+                            setSelectedOptionIdx(0);
+                            setRouteMode('foot');
+                          }}
                           className={`px-2.5 py-1.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
-                            routeMode === 'foot'
+                            routeMode === 'foot' && !rideMenuOpen
                               ? 'bg-violet-600 text-white shadow-lg shadow-violet-600/30'
                               : 'text-zinc-300 hover:bg-white/10 hover:text-white'
                           }`}
@@ -2824,9 +4426,15 @@ export function UnifiedCityMap({
                         </button>
                         <button
                           type="button"
-                          onClick={() => setRouteMode('driving')}
+                          onClick={() => {
+                            setRideMenuOpen(false);
+                            setTransitSheetDetent('peek');
+                            setTransitDragHeightPx(null);
+                            setSelectedOptionIdx(0);
+                            setRouteMode('driving');
+                          }}
                           className={`px-2.5 py-1.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
-                            routeMode === 'driving'
+                            routeMode === 'driving' && !rideMenuOpen
                               ? 'bg-violet-600 text-white shadow-lg shadow-violet-600/30'
                               : 'text-zinc-300 hover:bg-white/10 hover:text-white'
                           }`}
@@ -2834,230 +4442,227 @@ export function UnifiedCityMap({
                           <Car className="w-3.5 h-3.5" />
                           {tp('Auto')}
                         </button>
-                        <a
-                          href={activeVenueTransitUrl}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="px-2.5 py-1.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 text-zinc-300 hover:bg-white/10 hover:text-white transition-colors"
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setRideMenuOpen(false);
+                            setSelectedOptionIdx(0);
+                            setRouteMode('transit');
+                          }}
+                          className={`px-2.5 py-1.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
+                            routeMode === 'transit' && !rideMenuOpen
+                              ? 'bg-violet-600 text-white shadow-lg shadow-violet-600/30'
+                              : 'text-zinc-300 hover:bg-white/10 hover:text-white'
+                          }`}
                         >
-                          <TrainFront className="w-3.5 h-3.5 text-amber-400" />
+                          <TrainFront className="w-3.5 h-3.5" />
                           {tp('Öffis')}
-                        </a>
-
-                        {/* Taxi / Uber / Bolt Toggle Button (expands cleanly INLINE inside the bottom card — zero ugly floating popup!) */}
+                        </button>
                         {hasAnyMobilityPartner && (
                           <button
                             type="button"
                             onClick={() => {
-                              setAudioMenuOpen(false);
                               setRideMenuOpen((v) => !v);
+                              setTransitSheetDetent('peek');
+                              setTransitDragHeightPx(null);
                             }}
-                            className={`px-2.5 py-1.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer ${
+                            className={`px-2.5 py-1.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
                               rideMenuOpen
-                                ? 'bg-amber-500/20 text-amber-300 border border-amber-400/35'
+                                ? 'bg-violet-600 text-white shadow-lg shadow-violet-600/30'
                                 : 'text-zinc-300 hover:bg-white/10 hover:text-white'
                             }`}
                           >
+                            <CarTaxiFront className="w-3.5 h-3.5" />
                             {tp('Taxi')}
                           </button>
                         )}
                       </div>
 
-                      {/* Audio & Vibration Controls Popover (Mobile only — Desktop doesn't need voice/haptics!) */}
-                      <div className="lg:hidden relative flex items-center gap-1">
-                        {audioMenuOpen && (
-                          <div className="absolute bottom-11 right-0 w-64 rounded-2xl bg-zinc-950/98 backdrop-blur-2xl border border-white/15 p-3.5 shadow-2xl shadow-black/85 space-y-3 z-40">
-                            {/* Voice Toggle */}
-                            <div className="flex items-center justify-between gap-2">
-                              <span className="text-xs font-semibold text-zinc-200 inline-flex items-center gap-1.5">
-                                {voiceEnabled && navVolume > 0 ? (
-                                  <Volume2 className="w-3.5 h-3.5 text-violet-400" />
-                                ) : (
-                                  <VolumeX className="w-3.5 h-3.5 text-zinc-500" />
-                                )}
-                                {tp('Sprachansagen')}
-                              </span>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setVoiceEnabled((v) => {
-                                    const next = !v;
-                                    if (next) {
-                                      if (navVolume === 0) setNavVolume(0.8);
-                                      lastSpokenStepRef.current = '';
-                                    } else if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-                                      window.speechSynthesis.cancel();
-                                    }
-                                    return next;
-                                  });
-                                }}
-                                className={`w-10 h-5 rounded-full transition-colors p-0.5 cursor-pointer ${
-                                  voiceEnabled && navVolume > 0 ? 'bg-violet-600' : 'bg-white/15'
-                                }`}
-                              >
-                                <span
-                                  className={`block w-4 h-4 rounded-full bg-white shadow transition-transform ${
-                                    voiceEnabled && navVolume > 0 ? 'translate-x-5' : 'translate-x-0'
-                                  }`}
-                                />
-                              </button>
-                            </div>
+                      {/* Inline Taxi / Uber / Bolt Row (renders directly under Mode Buttons — never buried below details!) */}
+                      {rideMenuOpen && hasAnyMobilityPartner && (
+                        <div className="pt-2 border-t border-white/10 flex flex-wrap items-center gap-1.5">
+                          {(mobilityConfig ? mobilityConfig.uberEnabled : true) && (
+                            <a
+                              href={uberUrl}
+                              target="_blank"
+                              rel="noreferrer"
+                              onClick={() => {
+                                trackMobilityClick('uber');
+                                setRideMenuOpen(false);
+                              }}
+                              className="flex-1 min-w-[90px] px-3 py-2.5 rounded-xl bg-white/[0.06] hover:bg-white/[0.14] border border-white/10 text-xs font-semibold text-white flex items-center justify-center gap-1.5 transition-colors"
+                            >
+                              <span>Uber</span>
+                              <ExternalLink className="w-3 h-3 text-zinc-400" />
+                            </a>
+                          )}
+                          {(mobilityConfig ? mobilityConfig.boltEnabled : true) && (
+                            <a
+                              href={boltUrl}
+                              target="_blank"
+                              rel="noreferrer"
+                              onClick={() => {
+                                trackMobilityClick('bolt');
+                                setRideMenuOpen(false);
+                              }}
+                              className="flex-1 min-w-[90px] px-3 py-2.5 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/25 text-xs font-semibold text-emerald-300 flex items-center justify-center gap-1.5 transition-colors"
+                            >
+                              <span>Bolt</span>
+                              <ExternalLink className="w-3 h-3" />
+                            </a>
+                          )}
+                          {mobilityConfig?.taxiEnabled && (
+                            <a
+                              href={mobilityConfig.taxiUrl || 'tel:+43140100'}
+                              target={mobilityConfig.taxiUrl?.startsWith('http') ? '_blank' : undefined}
+                              rel="noreferrer"
+                              onClick={() => {
+                                trackMobilityClick('taxi');
+                                setRideMenuOpen(false);
+                              }}
+                              className="flex-1 min-w-[100px] px-3 py-2.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/25 text-xs font-semibold text-amber-300 flex items-center justify-center gap-1.5 transition-colors"
+                            >
+                              <span className="truncate">{mobilityConfig.taxiLabel || 'Taxi'}</span>
+                              <ExternalLink className="w-3 h-3 shrink-0" />
+                            </a>
+                          )}
+                          {mobilityConfig?.boltEnabled && mobilityConfig?.boltPromoCode && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                navigator.clipboard?.writeText(mobilityConfig.boltPromoCode);
+                                toast(tp('Promo-Code kopiert!'), 'success');
+                              }}
+                              className="w-full px-2.5 py-1.5 rounded-lg bg-emerald-500/10 border border-emerald-500/20 text-[11px] font-mono text-emerald-300 hover:bg-emerald-500/20 text-center cursor-pointer"
+                            >
+                              Bolt Code: {mobilityConfig.boltPromoCode}
+                            </button>
+                          )}
+                        </div>
+                      )}
 
-                            {/* Volume Slider */}
-                            <div className="space-y-1.5">
-                              <div className="flex items-center justify-between text-[11px] text-zinc-400">
-                                <span>{tp('Lautstärke')}</span>
-                                <span className="font-semibold text-zinc-200">
-                                  {Math.round((voiceEnabled ? navVolume : 0) * 100)} %
-                                </span>
-                              </div>
-                              <input
-                                type="range"
-                                min={0}
-                                max={100}
-                                step={1}
-                                value={Math.round((voiceEnabled ? navVolume : 0) * 100)}
-                                onChange={(e) => {
-                                  const nextVol = Number(e.target.value) / 100;
-                                  setNavVolume(nextVol);
-                                  if (nextVol > 0 && !voiceEnabled) {
-                                    setVoiceEnabled(true);
-                                    lastSpokenStepRef.current = '';
-                                  } else if (nextVol === 0) {
-                                    setVoiceEnabled(false);
-                                    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-                                      window.speechSynthesis.cancel();
-                                    }
-                                  }
-                                }}
-                                className="w-full h-1.5 rounded-lg appearance-none bg-white/15 accent-violet-500 cursor-pointer"
-                              />
-                            </div>
-
-                            {/* Vibrations Toggle */}
-                            <div className="pt-2 border-t border-white/10 flex items-center justify-between gap-2">
-                              <span className="text-xs font-semibold text-zinc-200 inline-flex items-center gap-1.5">
-                                <Vibrate
-                                  className={`w-3.5 h-3.5 ${
-                                    hapticsEnabled ? 'text-violet-400' : 'text-zinc-500'
-                                  }`}
-                                />
-                                {tp('Vibrationen')}
-                              </span>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setHapticsEnabled((prev) => {
-                                    const next = !prev;
-                                    if (next) {
-                                      hapticTap('light');
-                                      if (typeof navigator !== 'undefined' && 'vibrate' in navigator) {
-                                        navigator.vibrate(45);
-                                      }
-                                    }
-                                    return next;
-                                  });
-                                }}
-                                className={`w-10 h-5 rounded-full transition-colors p-0.5 cursor-pointer ${
-                                  hapticsEnabled ? 'bg-violet-600' : 'bg-white/15'
-                                }`}
-                              >
-                                <span
-                                  className={`block w-4 h-4 rounded-full bg-white shadow transition-transform ${
-                                    hapticsEnabled ? 'translate-x-5' : 'translate-x-0'
-                                  }`}
-                                />
-                              </button>
-                            </div>
-                          </div>
-                        )}
-
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setRideMenuOpen(false);
-                            setAudioMenuOpen((v) => !v);
-                          }}
-                          aria-label={tp('Sprachansagen')}
-                          className={`h-8 px-2.5 rounded-xl border flex items-center gap-1.5 text-xs font-semibold transition-colors cursor-pointer ${
-                            audioMenuOpen || (voiceEnabled && navVolume > 0)
-                              ? 'bg-violet-600/25 border-violet-400/40 text-violet-300'
-                              : 'bg-white/5 border-white/10 text-zinc-400 hover:text-white'
+                      {/* Selectable Route Alternatives (up to 3 when transit expanded past peek, 2 otherwise) */}
+                      {!rideMenuOpen && routeInfo?.options && routeInfo.options.length > 1 && (
+                        <div
+                          className={`shrink-0 grid gap-1.5 pt-1 ${
+                            transitSheetDetent !== 'peek' && routeMode === 'transit' && routeInfo.options.length >= 3
+                              ? 'grid-cols-3'
+                              : 'grid-cols-2'
                           }`}
                         >
-                          {voiceEnabled && navVolume > 0 ? (
-                            <Volume2 className="w-4 h-4" />
-                          ) : (
-                            <VolumeX className="w-4 h-4" />
-                          )}
-                          {hapticsEnabled && <Vibrate className="w-3.5 h-3.5 opacity-80" />}
-                        </button>
-                      </div>
-                    </div>
+                          {routeInfo.options
+                            .slice(0, transitSheetDetent !== 'peek' && routeMode === 'transit' ? 3 : 2)
+                            .map((opt, idx) => {
+                              const firstTransit = opt.transitLegs?.find((l) => l.startTime);
+                              const lastTransit = [...(opt.transitLegs || [])].reverse().find((l) => l.endTime);
+                              const depLbl = firstTransit?.startTime
+                                ? new Date(firstTransit.startTime).toLocaleTimeString([], {
+                                    hour: '2-digit',
+                                    minute: '2-digit',
+                                  })
+                                : '';
+                              const arrLbl = lastTransit?.endTime
+                                ? new Date(lastTransit.endTime).toLocaleTimeString([], {
+                                    hour: '2-digit',
+                                    minute: '2-digit',
+                                  })
+                                : '';
+                              return (
+                                <button
+                                  key={idx}
+                                  type="button"
+                                  onClick={() => handleSelectRouteOption(idx)}
+                                  className={`px-2.5 py-2 rounded-xl border text-left transition-colors cursor-pointer ${
+                                    selectedOptionIdx === idx
+                                      ? 'bg-violet-600/20 border-violet-400/50 text-white'
+                                      : 'bg-white/[0.03] border-white/10 text-zinc-400 hover:text-zinc-200 hover:bg-white/[0.06]'
+                                  }`}
+                                >
+                                  <div className="flex items-baseline justify-between gap-1">
+                                    <span className="text-xs font-bold text-white">{opt.durationMin} min</span>
+                                    <span className="text-[10px] text-zinc-400">
+                                      {opt.distanceKm.toFixed(1).replace('.', ',')} km
+                                    </span>
+                                  </div>
+                                  <div className="text-[10px] text-zinc-400 truncate mt-0.5">
+                                    {opt.transitLegs ? (
+                                      <span className="inline-flex items-center gap-1">
+                                        {opt.transitLegs
+                                          .filter((l) => l.mode !== 'WALK')
+                                          .slice(0, 2)
+                                          .map((l) => l.routeName)
+                                          .join(' → ') || opt.label}
+                                      </span>
+                                    ) : (
+                                      opt.label
+                                    )}
+                                  </div>
+                                  {transitSheetDetent !== 'peek' && depLbl && (
+                                    <div className="text-[9px] text-zinc-400 tabular-nums mt-0.5 truncate">
+                                      {depLbl}
+                                      {arrLbl ? `–${arrLbl}` : ''}
+                                    </div>
+                                  )}
+                                </button>
+                              );
+                            })}
+                        </div>
+                      )}
 
-                    {/* Inline Taxi / Uber / Bolt Row (expands cleanly INSIDE the bottom card — never blocks the map!) */}
-                    {rideMenuOpen && hasAnyMobilityPartner && (
-                      <div className="pt-2 border-t border-white/10 flex flex-wrap items-center gap-1.5">
-                        {(mobilityConfig ? mobilityConfig.uberEnabled : true) && (
-                          <a
-                            href={uberUrl}
-                            target="_blank"
-                            rel="noreferrer"
-                            onClick={() => {
-                              trackMobilityClick('uber');
-                              setRideMenuOpen(false);
-                            }}
-                            className="flex-1 min-w-[90px] px-3 py-2 rounded-xl bg-white/[0.06] hover:bg-white/[0.14] border border-white/10 text-xs font-semibold text-white flex items-center justify-center gap-1.5 transition-colors"
-                          >
-                            <span>Uber</span>
-                            <ExternalLink className="w-3 h-3 text-zinc-400" />
-                          </a>
-                        )}
-                        {(mobilityConfig ? mobilityConfig.boltEnabled : true) && (
-                          <a
-                            href={boltUrl}
-                            target="_blank"
-                            rel="noreferrer"
-                            onClick={() => {
-                              trackMobilityClick('bolt');
-                              setRideMenuOpen(false);
-                            }}
-                            className="flex-1 min-w-[90px] px-3 py-2 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/25 text-xs font-semibold text-emerald-300 flex items-center justify-center gap-1.5 transition-colors"
-                          >
-                            <span>Bolt</span>
-                            <ExternalLink className="w-3 h-3" />
-                          </a>
-                        )}
-                        {mobilityConfig?.taxiEnabled && (
-                          <a
-                            href={mobilityConfig.taxiUrl || 'tel:+43140100'}
-                            target={mobilityConfig.taxiUrl?.startsWith('http') ? '_blank' : undefined}
-                            rel="noreferrer"
-                            onClick={() => {
-                              trackMobilityClick('taxi');
-                              setRideMenuOpen(false);
-                            }}
-                            className="flex-1 min-w-[100px] px-3 py-2 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/25 text-xs font-semibold text-amber-300 flex items-center justify-center gap-1.5 transition-colors"
-                          >
-                            <span className="truncate">{mobilityConfig.taxiLabel || 'Taxi'}</span>
-                            <ExternalLink className="w-3 h-3 shrink-0" />
-                          </a>
-                        )}
-                        {mobilityConfig?.boltEnabled && mobilityConfig?.boltPromoCode && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              navigator.clipboard?.writeText(mobilityConfig.boltPromoCode);
-                              toast(tp('Promo-Code kopiert!'), 'success');
-                            }}
-                            className="w-full px-2.5 py-1.5 rounded-lg bg-emerald-500/10 border border-emerald-500/20 text-[11px] font-mono text-emerald-300 hover:bg-emerald-500/20 text-center cursor-pointer"
-                          >
-                            Bolt Code: {mobilityConfig.boltPromoCode}
-                          </button>
-                        )}
-                      </div>
-                    )}
-                  </div>
+                      {/* Real In-App Public Transit Leg Chain (Direction, Track, Departures, Boarding & Stops!) */}
+                      {!rideMenuOpen && routeMode === 'transit' && routeInfo?.transitLegs && routeInfo.transitLegs.length > 0 && (
+                        <div className="min-h-0 flex-1 flex flex-col pt-2 border-t border-white/10 space-y-2">
+                          <div className="shrink-0 flex items-center gap-1.5 flex-wrap">
+                            {routeInfo.transitLegs.map((leg, idx) => (
+                              <div key={leg.id} className="inline-flex items-center gap-1.5">
+                                {idx > 0 && <span className="text-zinc-600 text-[10px]">→</span>}
+                                {leg.mode === 'WALK' ? (
+                                  <span className="px-2 py-0.5 rounded-md bg-white/[0.06] text-[11px] font-medium text-zinc-300 inline-flex items-center gap-1">
+                                    <Footprints className="w-3 h-3 text-violet-400" />
+                                    {leg.durationMin}m
+                                  </span>
+                                ) : (
+                                  <span
+                                    style={{ backgroundColor: leg.color }}
+                                    className="px-2 py-0.5 rounded-md text-[11px] font-extrabold text-white shadow-sm"
+                                  >
+                                    {leg.routeName}
+                                  </span>
+                                )}
+                              </div>
+                            ))}
+                            <a
+                              href={activeVenueTransitUrl}
+                              target="_blank"
+                              rel="noreferrer"
+                              title="Google Maps"
+                              className="ml-auto text-[11px] text-zinc-400 hover:text-white inline-flex items-center gap-1"
+                            >
+                              Maps <ExternalLink className="w-3 h-3" />
+                            </a>
+                          </div>
+
+                          {(transitSheetDetent !== 'peek' || transitDragHeightPx != null) && (
+                            <div className="space-y-1.5 overflow-y-auto pr-1 min-h-0 flex-1">
+                              {routeInfo.transitLegs.map((leg, idx) => renderTransitLegCard(leg, idx))}
+                            </div>
+                          )}
+                        </div>
+                      )}
+
+                      {/* Primary Mobile Start Navigation CTA (enters ultra-slim Phase 2!) */}
+                      {routeInfo && routeInfo.durationMin > 0 && (
+                        <button
+                          type="button"
+                          onClick={handleStartLiveNavigation}
+                          className="shrink-0 lg:hidden w-full py-2.5 rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-sm font-bold inline-flex items-center justify-center gap-2 shadow-xl shadow-violet-600/35 transition-colors cursor-pointer"
+                        >
+                          <Navigation className="w-4 h-4" />
+                          {tp('Navigation starten')}
+                        </button>
+                      )}
+                    </div>
+                  )}
                 </div>
               ) : (
                 <div className="absolute bottom-[5.25rem] md:bottom-4 right-3.5 z-20 flex items-center gap-1.5">
@@ -3074,16 +4679,18 @@ export function UnifiedCityMap({
                     <Navigation className="w-3.5 h-3.5" />
                     {tp('Route anzeigen')}
                   </button>
-                  <a
-                    href={activeVenueTransitUrl}
-                    target="_blank"
-                    rel="noreferrer"
+                  <button
+                    type="button"
+                    onClick={() => {
+                      requestCompassPermission();
+                      setRouteMode('transit');
+                    }}
                     title={tp('Öffis')}
-                    className="px-3 py-2 rounded-xl bg-zinc-950/90 hover:bg-zinc-900 backdrop-blur-xl border border-white/15 text-zinc-200 hover:text-white text-xs font-semibold inline-flex items-center gap-1.5 shadow-2xl transition-colors"
+                    className="px-3 py-2 rounded-xl bg-zinc-950/90 hover:bg-zinc-900 backdrop-blur-xl border border-white/15 text-zinc-200 hover:text-white text-xs font-semibold inline-flex items-center gap-1.5 shadow-2xl transition-colors cursor-pointer"
                   >
-                    <TrainFront className="w-3.5 h-3.5 text-amber-400" />
+                    <TrainFront className="w-3.5 h-3.5 text-zinc-200" />
                     <span className="hidden sm:inline">{tp('Öffis')}</span>
-                  </a>
+                  </button>
                 </div>
               )}
             </>

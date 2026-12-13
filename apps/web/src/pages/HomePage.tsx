@@ -643,8 +643,8 @@ export function HomePage() {
           </div>
         </div>
 
-        {/* Clean Horizontal City Pills */}
-        <div className="flex items-center gap-1.5 sm:gap-2 overflow-x-auto no-scrollbar pb-0.5">
+        {/* Clean Wrapping City Pills (zero chopped words on 360px+ mobile!) */}
+        <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
           {Object.keys(CITY_CENTERS).map((c) => (
             <button
               key={c}
@@ -712,8 +712,8 @@ export function HomePage() {
             )}
           </div>
 
-          {/* Right: Top 6 Clean Cards (Mobile: Native Horizontal Swipe Carousel | Tablet/Desktop/Ultrawide: Crisp 2×3 Grid matching Map Height!) */}
-          <div className={`${mobileShowMap ? 'hidden xl:flex' : 'flex'} xl:col-span-7 flex-col justify-between gap-4`}>
+          {/* Right: Top 6 Clean Cards (Responsive 1-col Mobile -> 2-col Tablet -> 3-col Desktop, zero right-edge cropping!) */}
+          <div className={`${mobileShowMap ? 'hidden xl:flex' : 'flex'} xl:col-span-7 min-w-0 flex-col justify-between gap-4`}>
             {isLoading ? (
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
                 {Array.from({ length: 6 }).map((_, i) => (
@@ -726,14 +726,14 @@ export function HomePage() {
                   {hx.whereSection.noResults}
                 </div>
               ) : (
-                <div className="flex sm:grid sm:grid-cols-2 lg:grid-cols-3 gap-3.5 sm:gap-4 overflow-x-auto sm:overflow-visible snap-x snap-mandatory no-scrollbar pb-1 sm:pb-0">
-                  {filteredEvents.slice(0, 6).map((ev) => {
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5 sm:gap-4">
+                  {filteredEvents.slice(0, 6).map((ev, idx) => {
                     const title = pickLocalized(ev.title, ev.translations, 'title', language);
                     return (
                       <Link
                         key={ev.id}
                         to={`/venues/${ev.venueSlug}/events/${ev.slug}`}
-                        className="shrink-0 w-[265px] sm:w-auto snap-start group rounded-2xl bg-white dark:bg-[#101018] border border-black/8 dark:border-white/10 overflow-hidden hover:border-violet-500/40 transition-all flex flex-col"
+                        className={`${idx >= 4 ? 'hidden sm:flex' : 'flex'} group rounded-2xl bg-white dark:bg-[#101018] border border-black/8 dark:border-white/10 overflow-hidden hover:border-violet-500/40 transition-all flex-col min-w-0`}
                       >
                         <div className="relative aspect-[16/10] bg-zinc-900 overflow-hidden">
                           {ev.coverImageUrl && (
@@ -779,14 +779,14 @@ export function HomePage() {
                 {hx.whereSection.noResults}
               </div>
             ) : (
-              <div className="flex sm:grid sm:grid-cols-2 lg:grid-cols-3 gap-3.5 sm:gap-4 overflow-x-auto sm:overflow-visible snap-x snap-mandatory no-scrollbar pb-1 sm:pb-0">
-                {filteredVenues.slice(0, 6).map((v) => {
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5 sm:gap-4">
+                {filteredVenues.slice(0, 6).map((v, idx) => {
                   const isSelected = selectedVenue?.id === v.id;
                   return (
                     <div
                       key={v.id}
                       onMouseEnter={() => setSelectedVenueId(v.id)}
-                      className={`shrink-0 w-[265px] sm:w-auto snap-start group rounded-2xl bg-white dark:bg-[#101018] border overflow-hidden transition-all flex flex-col ${
+                      className={`${idx >= 4 ? 'hidden sm:flex' : 'flex'} group rounded-2xl bg-white dark:bg-[#101018] border overflow-hidden transition-all flex-col min-w-0 ${
                         isSelected
                           ? 'border-violet-500/60 shadow-lg shadow-violet-500/10'
                           : 'border-black/8 dark:border-white/10 hover:border-violet-500/35'
@@ -882,7 +882,7 @@ export function HomePage() {
             </Link>
           </div>
 
-          <div className="flex md:grid md:grid-cols-3 gap-4 sm:gap-5 overflow-x-auto md:overflow-visible snap-x snap-mandatory no-scrollbar pb-1 md:pb-0">
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4 sm:gap-5">
             {deals.slice(0, 3).map((d, idx) => {
               const matchedVenue =
                 allVenues.find((v) => v.id === d.venueId || v.name === d.venueName) ||
@@ -898,7 +898,7 @@ export function HomePage() {
               return (
                 <div
                   key={d.id}
-                  className="shrink-0 w-[300px] md:w-auto snap-start group rounded-3xl overflow-hidden bg-white dark:bg-[#0C0C15] border border-black/10 dark:border-white/12 hover:border-pink-500/45 transition-all flex flex-col shadow-lg"
+                  className="group rounded-3xl overflow-hidden bg-white dark:bg-[#0C0C15] border border-black/10 dark:border-white/12 hover:border-pink-500/45 transition-all flex flex-col shadow-lg min-w-0"
                 >
                   {/* Top Photo Banner with Discount Pill & Clean Countdown */}
                   <div className="relative h-40 bg-zinc-900 overflow-hidden">
