@@ -3006,10 +3006,12 @@ export function UnifiedCityMap({
     routeMode === 'transit' && routeInfo?.transitLegs
       ? routeInfo.transitLegs[activeStepIdx] || routeInfo.transitLegs[0] || null
       : null;
-  const nextTransitLeg =
-    routeMode === 'transit' && routeInfo?.transitLegs
-      ? routeInfo.transitLegs[activeStepIdx + 1] || null
-      : null;
+  const isTransitSheetFull =
+    routeMode === 'transit' &&
+    (!isLiveNavigating ? !rideMenuOpen : true) &&
+    (transitSheetDetent === 'full' ||
+      (transitDragHeightPx != null &&
+        transitDragHeightPx > (typeof window !== 'undefined' ? window.innerHeight * 0.72 : 560)));
 
   // Live distance countdown to upcoming maneuver when GPS is active
   const liveStepDistanceM = useMemo(() => {
@@ -3327,7 +3329,7 @@ export function UnifiedCityMap({
           {/* ═══════════════════════════════════════════════════════════════════
               MOBILE PHASE 1 (PREVIEW): Clean Top-Left "← Zurück" Pill (exits back to venue!)
              ═══════════════════════════════════════════════════════════════════ */}
-          {isNavMode && !isLiveNavigating && (
+          {isNavMode && !isLiveNavigating && !isTransitSheetFull && (
             <button
               type="button"
               onClick={handleExitNavigation}
@@ -3340,9 +3342,9 @@ export function UnifiedCityMap({
 
           {/* ═══════════════════════════════════════════════════════════════════
               MOBILE PHASE 2 (ACTIVE LIVE NAV): TURN-BY-TURN TOP BANNER
-              (Prominent Banner for Foot, Driving & Public Transit + Attached "Danach:" Pill)
+              (Hidden smoothly when bottom transit sheet is pulled all the way up!)
              ═══════════════════════════════════════════════════════════════════ */}
-          {isLiveNavigating && (
+          {isLiveNavigating && !isTransitSheetFull && (
             <div className="lg:hidden absolute top-[max(0.75rem,var(--safe-top))] inset-x-3 sm:inset-x-auto sm:left-1/2 sm:-translate-x-1/2 sm:w-[440px] z-30 flex flex-col">
               <button
                 type="button"
@@ -3451,52 +3453,36 @@ export function UnifiedCityMap({
                                 : activeTransitLeg.boardingPos === 'middle'
                                   ? tp('Mittig einsteigen')
                                   : '';
-                          const deps = activeTransitLeg.fromStopId
-                            ? transitNextDeps[
-                                `${activeTransitLeg.fromStopId}_${activeTransitLeg.routeName}_${activeTransitLeg.headsign}`
-                              ] || []
-                            : [];
                           return (
                             <>
                               <div className="flex items-center gap-1.5 flex-wrap">
+                                <span className="text-sm sm:text-base font-extrabold text-white leading-tight truncate">
+                                  {tp('Aussteigen bei')} {activeTransitLeg.toName.replace(/^Wien\s+/, '')}
+                                </span>
+                                {activeTransitLeg.toTrack && (
+                                  <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-violet-500/20 border border-violet-400/35 text-violet-200 shrink-0">
+                                    {tp('Bahnsteig')} {activeTransitLeg.toTrack}
+                                  </span>
+                                )}
+                              </div>
+                              <div className="mt-0.5 flex items-center flex-wrap gap-1.5 text-[11px] text-zinc-300">
+                                <span className="truncate">
+                                  {activeTransitLeg.headsign
+                                    ? `${tp('Richtung')} ${activeTransitLeg.headsign}`
+                                    : activeTransitLeg.toName}
+                                </span>
                                 {dep && (
-                                  <span className="text-sm font-extrabold text-white tabular-nums leading-none">
-                                    {dep}
+                                  <span className="text-zinc-400 font-semibold tabular-nums shrink-0">
+                                    · {dep}
                                     {arr ? `–${arr}` : ''}
                                   </span>
                                 )}
-                                {activeTransitLeg.fromTrack && (
-                                  <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-white/10 text-zinc-200">
-                                    {tp('Bahnsteig')} {activeTransitLeg.fromTrack}
-                                  </span>
-                                )}
-                                <span className="text-[10px] font-semibold text-zinc-400">
+                                <span className="text-zinc-500 shrink-0">
                                   · {stopsCnt} {formatStopsWord(stopsCnt)}
                                 </span>
-                              </div>
-                              <div className="mt-0.5 text-xs sm:text-sm font-bold text-white leading-snug truncate">
-                                {activeTransitLeg.headsign
-                                  ? `${tp('Richtung')} ${activeTransitLeg.headsign}`
-                                  : activeTransitLeg.toName}
-                              </div>
-                              <div className="mt-1 flex items-center flex-wrap gap-1 text-[10px]">
-                                <span className="text-violet-300 font-semibold">
-                                  {tp('Aussteigen bei')} {activeTransitLeg.toName.replace(/^Wien\s+/, '')}
-                                  {activeTransitLeg.toTrack ? ` (${tp('Bahnsteig')} ${activeTransitLeg.toTrack})` : ''}
-                                </span>
                                 {tip && (
-                                  <span className="px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-400/30 text-amber-300 font-semibold">
+                                  <span className="px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-400/30 text-[10px] text-amber-300 font-semibold shrink-0">
                                     {tip}
-                                  </span>
-                                )}
-                                {activeTransitLeg.exitHint && (
-                                  <span className="px-1.5 py-0.5 rounded bg-white/10 text-zinc-200">
-                                    {tp('Ausgang')} {activeTransitLeg.exitHint}
-                                  </span>
-                                )}
-                                {deps.length > 0 && (
-                                  <span className="text-emerald-300 font-mono tabular-nums">
-                                    · {deps.slice(0, 3).join(' · ')}
                                   </span>
                                 )}
                               </div>
@@ -3612,38 +3598,15 @@ export function UnifiedCityMap({
                   )}
               </button>
 
-              {/* Google-Maps-Style Attached "Danach:" Next-Step Pill tucked under top-left! */}
-              {(nextTransitLeg || nextStep) && !stepsExpanded && (
+              {/* Google-Maps-Style Attached "Danach:" Next-Step Pill (Driving & Foot only!) */}
+              {routeMode !== 'transit' && nextStep && !stepsExpanded && (
                 <div className="self-start ml-2 -mt-[1px] px-3 py-1.5 rounded-b-xl bg-zinc-900/95 backdrop-blur-xl border border-t-0 border-violet-500/35 shadow-xl inline-flex items-center gap-2 text-xs font-bold text-zinc-100 max-w-[92%]">
                   <span className="text-zinc-400 font-semibold shrink-0">{tp('Danach')}:</span>
-                  {nextTransitLeg ? (
-                    nextTransitLeg.mode === 'WALK' ? (
-                      <span className="inline-flex items-center gap-1.5 truncate text-zinc-200">
-                        <Footprints className="w-3.5 h-3.5 text-violet-300 shrink-0" />
-                        <span className="truncate">
-                          {nextTransitLeg.durationMin}m → {nextTransitLeg.toName.replace(/^Wien\s+/, '')}
-                        </span>
-                      </span>
-                    ) : (
-                      <span className="inline-flex items-center gap-1.5 truncate">
-                        <span
-                          style={{ backgroundColor: nextTransitLeg.color }}
-                          className="px-1.5 py-0.5 rounded text-[10px] font-extrabold text-white shrink-0 leading-none"
-                        >
-                          {nextTransitLeg.routeName}
-                        </span>
-                        <span className="truncate">
-                          {nextTransitLeg.toName.replace(/^Wien\s+/, '')}
-                        </span>
-                      </span>
-                    )
-                  ) : nextStep ? (
-                    <ManeuverIcon
-                      type={nextStep.type}
-                      modifier={nextStep.modifier}
-                      className="w-4 h-4 text-violet-300"
-                    />
-                  ) : null}
+                  <ManeuverIcon
+                    type={nextStep.type}
+                    modifier={nextStep.modifier}
+                    className="w-4 h-4 text-violet-300"
+                  />
                 </div>
               )}
 
@@ -3918,8 +3881,8 @@ export function UnifiedCityMap({
                     </div>
                   )}
 
-                  {/* Quick Floating Action Pills: Zentrieren + Übersicht + ETA Teilen (Mobile Active Nav only!) */}
-                  {isLiveNavigating && (
+                  {/* Quick Floating Action Pills: Zentrieren + Übersicht + ETA Teilen (hidden when bottom sheet covers full screen!) */}
+                  {isLiveNavigating && !isTransitSheetFull && (
                     <div className="lg:hidden flex items-center gap-1.5 flex-wrap">
                       <button
                         type="button"
