@@ -3297,7 +3297,7 @@ export function UnifiedCityMap({
     <div
       className={
         isNavMode
-          ? 'fixed inset-0 z-[75] lg:relative lg:inset-auto lg:z-auto w-full h-full bg-[#07070D]'
+          ? 'fixed inset-0 z-[75] lg:relative lg:inset-auto lg:z-auto w-full h-[100dvh] lg:h-full bg-[#07070D]'
           : 'relative w-full h-full bg-[#07070D]'
       }
     >
@@ -3332,53 +3332,19 @@ export function UnifiedCityMap({
           )}
 
           {/* ═══════════════════════════════════════════════════════════════════
-              MOBILE PHASE 2 (ACTIVE LIVE NAV):
-              - Foot / Driving: Top Turn-by-Turn Banner + Lane Guidance
-              - Public Transit: Ultra-Slim Top Next-Cue Pill (Full Details Live at Bottom!)
+              MOBILE PHASE 2 (ACTIVE LIVE NAV): TURN-BY-TURN TOP BANNER
+              (Prominent Banner for Foot, Driving & Public Transit + Attached "Danach:" Pill)
              ═══════════════════════════════════════════════════════════════════ */}
-          {isLiveNavigating && routeMode === 'transit' && activeTransitLeg && (
-            <div className="lg:hidden absolute top-[max(0.75rem,var(--safe-top))] inset-x-3 sm:inset-x-auto sm:left-1/2 sm:-translate-x-1/2 sm:w-[440px] z-30 pointer-events-none flex justify-center">
-              <div className="pointer-events-auto max-w-full px-3 py-2 rounded-full bg-zinc-950/92 backdrop-blur-xl border border-white/15 shadow-xl flex items-center gap-2 text-xs">
-                {activeTransitLeg.mode === 'WALK' ? (
-                  <>
-                    <span className="w-6 h-6 rounded-full bg-violet-600 text-white flex items-center justify-center shrink-0">
-                      <Footprints className="w-3.5 h-3.5" />
-                    </span>
-                    <span className="font-bold text-white truncate">
-                      {activeTransitLeg.durationMin}m {tp('Zu Fuß')} → {activeTransitLeg.toName.replace(/^Wien\s+/, '')}
-                    </span>
-                  </>
-                ) : (
-                  <>
-                    <span
-                      style={{ backgroundColor: activeTransitLeg.color }}
-                      className="px-2 py-0.5 rounded-md text-[11px] font-extrabold text-white shrink-0 leading-tight"
-                    >
-                      {activeTransitLeg.routeName}
-                    </span>
-                    <span className="font-semibold text-white truncate">
-                      {tp('Aussteigen bei')} {activeTransitLeg.toName.replace(/^Wien\s+/, '')}
-                    </span>
-                    {activeTransitLeg.endTime && (
-                      <span className="text-zinc-400 font-mono tabular-nums shrink-0">
-                        {new Date(activeTransitLeg.endTime).toLocaleTimeString([], {
-                          hour: '2-digit',
-                          minute: '2-digit',
-                        })}
-                      </span>
-                    )}
-                  </>
-                )}
-              </div>
-            </div>
-          )}
-
-          {isLiveNavigating && routeMode !== 'transit' && (
+          {isLiveNavigating && (
             <div className="lg:hidden absolute top-[max(0.75rem,var(--safe-top))] inset-x-3 sm:inset-x-auto sm:left-1/2 sm:-translate-x-1/2 sm:w-[440px] z-30 flex flex-col">
               <button
                 type="button"
-                onClick={() => setStepsExpanded((v) => !v)}
-                className="w-full text-left rounded-2xl bg-zinc-950/96 backdrop-blur-2xl border border-violet-500/40 overflow-hidden shadow-2xl shadow-black/80 cursor-pointer"
+                onClick={() => {
+                  if (routeMode !== 'transit') setStepsExpanded((v) => !v);
+                }}
+                className={`w-full text-left rounded-2xl bg-zinc-950/96 backdrop-blur-2xl border border-violet-500/40 overflow-hidden shadow-2xl shadow-black/80 ${
+                  routeMode !== 'transit' ? 'cursor-pointer' : 'cursor-default'
+                }`}
               >
                 <div className="p-3 flex items-center gap-3">
                   {activeTransitLeg ? (
@@ -3557,7 +3523,7 @@ export function UnifiedCityMap({
                     ) : null}
                   </div>
 
-                  {routeInfo && routeInfo.steps.length > 1 && (
+                  {routeMode !== 'transit' && routeInfo && routeInfo.steps.length > 1 && (
                     <div className="w-7 h-7 rounded-lg bg-white/5 flex items-center justify-center text-zinc-400 shrink-0">
                       {stepsExpanded ? (
                         <ChevronUp className="w-4 h-4" />
@@ -3675,7 +3641,7 @@ export function UnifiedCityMap({
               )}
 
               {/* Expandable Full Step-by-Step List (Driving & Foot Navigation) */}
-              {stepsExpanded && routeInfo && routeInfo.steps.length > 0 && (
+              {routeMode !== 'transit' && stepsExpanded && routeInfo && routeInfo.steps.length > 0 && (
                 <div className="max-h-60 overflow-y-auto rounded-2xl bg-zinc-950/95 backdrop-blur-2xl border border-white/12 divide-y divide-white/[0.06] shadow-2xl">
                   {routeInfo.steps.map((st, idx) => (
                     <button
@@ -4100,20 +4066,10 @@ export function UnifiedCityMap({
                           </div>
                         </div>
 
-                        {/* Active Step + Scrollable All Legs / Stops Timeline right at Bottom */}
-                        <div
-                          className={`min-h-0 flex-1 overflow-y-auto space-y-1.5 pr-0.5 pt-1.5 border-t border-white/10 ${
-                            transitSheetDetent === 'peek' && transitDragHeightPx == null ? 'max-h-44' : ''
-                          }`}
-                        >
-                          {routeInfo.transitLegs
-                            .map((leg, idx) => ({ leg, idx }))
-                            .filter(({ idx }) =>
-                              transitSheetDetent === 'peek' && transitDragHeightPx == null
-                                ? idx === activeStepIdx
-                                : true
-                            )
-                            .map(({ leg, idx }) =>
+                        {/* Pull up for full transit route timeline (stays slim in peek mode!) */}
+                        {(transitSheetDetent !== 'peek' || transitDragHeightPx != null) && (
+                          <div className="min-h-0 flex-1 overflow-y-auto space-y-1.5 pr-0.5 pt-1.5 border-t border-white/10">
+                            {routeInfo.transitLegs.map((leg, idx) =>
                               renderTransitLegCard(leg, idx, {
                                 active: idx === activeStepIdx,
                                 onJump: () => {
@@ -4129,7 +4085,8 @@ export function UnifiedCityMap({
                                 },
                               })
                             )}
-                        </div>
+                          </div>
+                        )}
                       </div>
                     ) : (
                     <div className="rounded-2xl bg-zinc-950/95 backdrop-blur-2xl border border-white/15 px-3.5 py-2.5 shadow-2xl shadow-black/80 flex items-center justify-between gap-2">
@@ -4650,8 +4607,8 @@ export function UnifiedCityMap({
                         </div>
                       )}
 
-                      {/* Primary Mobile Start Navigation CTA (enters ultra-slim Phase 2!) */}
-                      {routeInfo && routeInfo.durationMin > 0 && (
+                      {/* Primary Mobile Start Navigation CTA (hidden in Taxi/Uber/Bolt view!) */}
+                      {!rideMenuOpen && routeInfo && routeInfo.durationMin > 0 && (
                         <button
                           type="button"
                           onClick={handleStartLiveNavigation}
