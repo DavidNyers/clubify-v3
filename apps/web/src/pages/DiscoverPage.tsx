@@ -690,6 +690,26 @@ export function DiscoverPage({
         ? '/dashboard/admin'
         : '/dashboard/club-owner/alliance';
 
+  const renderHappyHourPill = (hh: VenueListItemDTO['happyHour'], size: 'xs' | 'sm' = 'xs') => {
+    if (!hh?.enabled) return null;
+    const range = hh.startTime
+      ? hh.endTime
+        ? `${hh.startTime}–${hh.endTime}`
+        : hh.startTime
+      : '';
+    return (
+      <span
+        className={`inline-flex items-center gap-1 rounded-md bg-amber-500/12 border border-amber-500/25 text-amber-600 dark:text-amber-300 font-medium ${
+          size === 'sm' ? 'px-2 py-0.5 text-[11px]' : 'px-1.5 py-0.5 text-[10px]'
+        }`}
+      >
+        <Sparkles className={`${size === 'sm' ? 'w-3 h-3' : 'w-2.5 h-2.5'} shrink-0`} />
+        {dc.happyHour}
+        {range ? ` · ${range}` : ''}
+      </span>
+    );
+  };
+
   const renderPromotedVenueBanner = (v: VenueListItemDTO) => {
     const desc = pickLocalized(v.description, v.translations, 'description', language);
     const crowdLabel = t.ui.crowd[v.crowdLevel];
@@ -828,9 +848,7 @@ export function DiscoverPage({
                 </span>
               )}
               {hasHappyHour && (
-                <span className="hidden sm:inline-flex px-2 py-0.5 rounded-md bg-black/[0.04] dark:bg-white/[0.05] text-zinc-600 dark:text-zinc-300 text-[11px]">
-                  {dc.happyHour} {v.happyHour?.startTime}–{v.happyHour?.endTime}
-                </span>
+                <span className="hidden sm:inline-flex">{renderHappyHourPill(v.happyHour, 'sm')}</span>
               )}
             </div>
           </div>
@@ -1016,11 +1034,7 @@ export function DiscoverPage({
                   {v.dresscode}
                 </span>
               )}
-              {hasHappyHour && (
-                <span className="hidden sm:inline-flex px-1.5 py-0.5 rounded-md bg-black/[0.04] dark:bg-white/[0.05] text-zinc-600 dark:text-zinc-300 text-[10px]">
-                  HH {v.happyHour?.startTime}
-                </span>
-              )}
+              {hasHappyHour && renderHappyHourPill(v.happyHour, 'xs')}
             </div>
           </div>
 
@@ -1161,11 +1175,7 @@ export function DiscoverPage({
                 {tag}
               </span>
             ))}
-            {v.happyHour?.enabled && (
-              <span className="px-2 py-0.5 rounded-md bg-black/[0.04] dark:bg-white/[0.05] text-zinc-500 dark:text-zinc-400 text-[10px]">
-                {dc.happyHour} {v.happyHour.startTime}–{v.happyHour.endTime}
-              </span>
-            )}
+            {renderHappyHourPill(v.happyHour, 'xs')}
           </div>
         </div>
 
