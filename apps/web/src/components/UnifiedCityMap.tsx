@@ -156,6 +156,7 @@ interface NavStep {
   modifier: string;
   street: string;
   instruction?: string;
+  exitBadge?: string;
   distanceM: number;
   durationS: number;
   location: [number, number]; // [lng, lat]
@@ -178,6 +179,67 @@ interface HoveredPinState {
 
 const SOURCE_ID = 'clubify-points';
 const ROUTE_SOURCE_ID = 'clubify-route';
+const ROUTE_NEXT_SOURCE_ID = 'clubify-route-next';
+
+function bearingDeg(from: [number, number], to: [number, number]): number {
+  const [lng1, lat1] = from;
+  const [lng2, lat2] = to;
+  const φ1 = (lat1 * Math.PI) / 180;
+  const φ2 = (lat2 * Math.PI) / 180;
+  const Δλ = ((lng2 - lng1) * Math.PI) / 180;
+  const y = Math.sin(Δλ) * Math.cos(φ2);
+  const x = Math.cos(φ1) * Math.sin(φ2) - Math.sin(φ1) * Math.cos(φ2) * Math.cos(Δλ);
+  return ((Math.atan2(y, x) * 180) / Math.PI + 360) % 360;
+}
+
+/**
+ * Slices a route polyline by EXACT meters before & after a turn vertex,
+ * interpolating endpoints so the white turn highlight ALWAYS wraps cleanly around the corner!
+ */
+function sliceRouteByMeters(
+  coords: Array<[number, number]>,
+  centerIdx: number,
+  backMeters: number,
+  forwardMeters: number
+): Array<[number, number]> {
+  if (coords.length < 2 || centerIdx < 0 || centerIdx >= coords.length) return [];
+
+  const backPts: Array<[number, number]> = [];
+  let remBack = backMeters;
+  for (let i = centerIdx; i > 0 && remBack > 0; i--) {
+    const a = coords[i];
+    const b = coords[i - 1];
+    const segM = haversineKm(a[1], a[0], b[1], b[0]) * 1000;
+    if (segM <= 0.1) continue;
+    if (segM >= remBack) {
+      const ratio = remBack / segM;
+      backPts.unshift([a[0] + (b[0] - a[0]) * ratio, a[1] + (b[1] - a[1]) * ratio]);
+      remBack = 0;
+    } else {
+      backPts.unshift(b);
+      remBack -= segM;
+    }
+  }
+
+  const fwdPts: Array<[number, number]> = [];
+  let remFwd = forwardMeters;
+  for (let i = centerIdx; i < coords.length - 1 && remFwd > 0; i++) {
+    const a = coords[i];
+    const b = coords[i + 1];
+    const segM = haversineKm(a[1], a[0], b[1], b[0]) * 1000;
+    if (segM <= 0.1) continue;
+    if (segM >= remFwd) {
+      const ratio = remFwd / segM;
+      fwdPts.push([a[0] + (b[0] - a[0]) * ratio, a[1] + (b[1] - a[1]) * ratio]);
+      remFwd = 0;
+    } else {
+      fwdPts.push(b);
+      remFwd -= segM;
+    }
+  }
+
+  return [...backPts, coords[centerIdx], ...fwdPts];
+}
 
 function getDynamicNavCamera(mode: RouteMode | null, speedKmh: number): { zoom: number; pitch: number } {
   if (mode !== 'driving') {
@@ -205,7 +267,12 @@ function parseOsmMaxSpeed(raw: string | undefined): number | null {
 
 function formatMeters(m: number): string {
   if (m < 1000) {
-    const rounded = m < 50 ? Math.max(5, Math.round(m / 5) * 5) : Math.round(m / 10) * 10;
+    const rounded =
+      m >= 300
+        ? Math.round(m / 50) * 50
+        : m >= 50
+          ? Math.round(m / 10) * 10
+          : Math.max(5, Math.round(m / 5) * 5);
     return `${rounded} m`;
   }
   return `${(m / 1000).toFixed(1).replace('.', ',')} km`;
@@ -284,15 +351,37 @@ function decodePolyline6(str: string): Array<[number, number]> {
 
 function mapValhallaManeuver(vType: number): { type: string; modifier: string } {
   if (vType === 4 || vType === 5 || vType === 6) return { type: 'arrive', modifier: 'straight' };
-  if (vType === 9) return { type: 'turn', modifier: 'slight right' };
+  if (vType === 9 || vType === 18 || vType === 20) return { type: 'turn', modifier: 'slight right' };
   if (vType === 10) return { type: 'turn', modifier: 'right' };
   if (vType === 11) return { type: 'turn', modifier: 'sharp right' };
   if (vType === 12 || vType === 13) return { type: 'turn', modifier: 'uturn' };
   if (vType === 14) return { type: 'turn', modifier: 'sharp left' };
   if (vType === 15) return { type: 'turn', modifier: 'left' };
-  if (vType === 16) return { type: 'turn', modifier: 'slight left' };
+  if (vType === 16 || vType === 19 || vType === 21) return { type: 'turn', modifier: 'slight left' };
   if (vType === 26 || vType === 27) return { type: 'roundabout', modifier: 'right' };
   return { type: 'depart', modifier: 'straight' };
+}
+
+function getLaneGuidance(step: NavStep | null): Array<{ dir: 'left' | 'straight' | 'right'; active: boolean }> | null {
+  if (!step || step.type === 'arrive' || step.type === 'depart') return null;
+  if (step.modifier.includes('left')) {
+    return [
+      { dir: 'left', active: true },
+      { dir: 'straight', active: false },
+      { dir: 'straight', active: false },
+    ];
+  }
+  if (step.modifier.includes('right')) {
+    return [
+      { dir: 'straight', active: false },
+      { dir: 'straight', active: false },
+      { dir: 'right', active: true },
+    ];
+  }
+  return [
+    { dir: 'straight', active: true },
+    { dir: 'straight', active: true },
+  ];
 }
 
 function getManeuverLabel(step: NavStep, tp: (s: string) => string): string {
@@ -388,6 +477,7 @@ export function UnifiedCityMap({
   const userMarkerRef = useRef<maplibregl.Marker | null>(null);
   const headingConeRef = useRef<HTMLDivElement | null>(null);
   const routeStartMarkerRef = useRef<maplibregl.Marker | null>(null);
+  const turnMarkerRef = useRef<maplibregl.Marker | null>(null);
   const onSelectVenueRef = useRef(onSelectVenue);
   const onSelectEventRef = useRef(onSelectEvent);
   const eventsByIdRef = useRef<Map<number, EventDTO>>(new Map());
@@ -934,8 +1024,13 @@ export function UnifiedCityMap({
       setMapReadyTick((n) => n + 1);
       if (compact) return;
 
-      // In-App Live Route Source & Glow Layers (placed under venue pins)
+      // In-App Live Route Source & High-Contrast 2-Tone Layers (placed under venue pins)
       map.addSource(ROUTE_SOURCE_ID, {
+        type: 'geojson',
+        data: EMPTY_FC,
+      });
+
+      map.addSource(ROUTE_NEXT_SOURCE_ID, {
         type: 'geojson',
         data: EMPTY_FC,
       });
@@ -950,9 +1045,24 @@ export function UnifiedCityMap({
         },
         paint: {
           'line-color': '#8b5cf6',
-          'line-width': 13,
-          'line-opacity': 0.3,
-          'line-blur': 4,
+          'line-width': 16,
+          'line-opacity': 0.28,
+          'line-blur': 6,
+        },
+      });
+
+      map.addLayer({
+        id: 'route-casing',
+        type: 'line',
+        source: ROUTE_SOURCE_ID,
+        layout: {
+          'line-cap': 'round',
+          'line-join': 'round',
+        },
+        paint: {
+          'line-color': '#7c3aed',
+          'line-width': 8.5,
+          'line-opacity': 0.95,
         },
       });
 
@@ -965,9 +1075,25 @@ export function UnifiedCityMap({
           'line-join': 'round',
         },
         paint: {
-          'line-color': '#a78bfa',
-          'line-width': 4.5,
+          'line-color': '#e9d5ff',
+          'line-width': 3.5,
           'line-opacity': 0.96,
+        },
+      });
+
+      // Highlighted white segment right around the upcoming turn/intersection
+      map.addLayer({
+        id: 'route-next-turn',
+        type: 'line',
+        source: ROUTE_NEXT_SOURCE_ID,
+        layout: {
+          'line-cap': 'round',
+          'line-join': 'round',
+        },
+        paint: {
+          'line-color': '#ffffff',
+          'line-width': 5.5,
+          'line-opacity': 0.98,
         },
       });
 
@@ -1152,6 +1278,8 @@ export function UnifiedCityMap({
       userMarkerRef.current = null;
       routeStartMarkerRef.current?.remove();
       routeStartMarkerRef.current = null;
+      turnMarkerRef.current?.remove();
+      turnMarkerRef.current = null;
       map.remove();
       mapRef.current = null;
       mapLoadedRef.current = false;
@@ -1167,7 +1295,9 @@ export function UnifiedCityMap({
     if (src) src.setData(geojson);
   }, [geojson, compact]);
 
-  // 3. Pulsing User GPS Location Marker ("Du bist hier") + Live Directional Heading Cone
+  // 3. Pulsing User GPS Location Marker ("Du bist hier")
+  // Normal Map: Sky-blue dot + compass cone | Navigation Mode: Clubify 3D Glowing Navigation Arrow Puck!
+  const userMarkerNavStyleRef = useRef<boolean | null>(null);
   useEffect(() => {
     const map = mapRef.current;
     if (!map || compact) return;
@@ -1176,50 +1306,93 @@ export function UnifiedCityMap({
       userMarkerRef.current?.remove();
       userMarkerRef.current = null;
       headingConeRef.current = null;
+      userMarkerNavStyleRef.current = null;
       return;
     }
 
-    // Fast path: move existing marker smoothly without recreating DOM!
+    // Recreate marker DOM when switching between normal dot and Navigation Arrow Puck
+    if (userMarkerRef.current && userMarkerNavStyleRef.current !== isNavMode) {
+      userMarkerRef.current.remove();
+      userMarkerRef.current = null;
+      headingConeRef.current = null;
+    }
+
     if (userMarkerRef.current) {
       userMarkerRef.current.setLngLat([effectiveGps.lng, effectiveGps.lat]);
     } else {
+      userMarkerNavStyleRef.current = isNavMode;
       const wrap = document.createElement('div');
       wrap.className = 'relative flex items-center justify-center pointer-events-none z-20';
 
-      // Directional Heading Cone (points in exact viewing/walking direction, rotated live!)
-      const cone = document.createElement('div');
-      cone.className = 'absolute w-24 h-24 flex items-start justify-center transition-opacity duration-300';
-      const initialHeading = effectiveGps.heading;
-      cone.style.opacity = initialHeading != null ? '1' : '0';
-      if (initialHeading != null) {
-        cone.style.transform = `rotate(${initialHeading - map.getBearing()}deg)`;
+      if (isNavMode) {
+        // Clubify Signature 3D Glowing Navigation Arrow Puck (rotates live with compass / GPS heading!)
+        const aura = document.createElement('span');
+        aura.className = 'absolute w-16 h-16 rounded-full bg-violet-500/25 animate-ping';
+        const halo = document.createElement('span');
+        halo.className = 'absolute w-12 h-12 rounded-full bg-violet-500/20 blur-[2px]';
+
+        const puck = document.createElement('div');
+        puck.className = 'relative w-12 h-12 flex items-center justify-center transition-transform duration-150';
+        const initialHeading = effectiveGps.heading ?? 0;
+        puck.style.transform = `rotate(${initialHeading - map.getBearing()}deg)`;
+        puck.innerHTML = `
+          <svg viewBox="0 0 64 64" class="w-12 h-12 overflow-visible drop-shadow-[0_6px_14px_rgba(139,92,246,0.75)]">
+            <defs>
+              <linearGradient id="clubify-puck-bg" x1="0%" y1="0%" x2="100%" y2="100%">
+                <stop offset="0%" stop-color="#8b5cf6" />
+                <stop offset="100%" stop-color="#4f46e5" />
+              </linearGradient>
+              <radialGradient id="clubify-nav-cone" cx="50%" cy="60%" r="55%">
+                <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.55" />
+                <stop offset="100%" stop-color="#8b5cf6" stop-opacity="0" />
+              </radialGradient>
+            </defs>
+            <path d="M32 32 L10 -14 A38 38 0 0 1 54 -14 Z" fill="url(#clubify-nav-cone)" />
+            <circle cx="32" cy="32" r="21" fill="url(#clubify-puck-bg)" stroke="#ffffff" stroke-width="3" />
+            <path d="M32 16 L43 43 L32 37.5 L21 43 Z" fill="#ffffff" />
+          </svg>
+        `;
+        headingConeRef.current = puck;
+
+        wrap.appendChild(aura);
+        wrap.appendChild(halo);
+        wrap.appendChild(puck);
+      } else {
+        // Normal Map: Clean Sky-Blue GPS Dot + Soft Directional Heading Cone
+        const cone = document.createElement('div');
+        cone.className = 'absolute w-24 h-24 flex items-start justify-center transition-opacity duration-300';
+        const initialHeading = effectiveGps.heading;
+        cone.style.opacity = initialHeading != null ? '1' : '0';
+        if (initialHeading != null) {
+          cone.style.transform = `rotate(${initialHeading - map.getBearing()}deg)`;
+        }
+        cone.innerHTML = `
+          <svg viewBox="0 0 96 96" class="w-24 h-24 overflow-visible">
+            <defs>
+              <radialGradient id="clubify-heading-beam" cx="50%" cy="50%" r="50%">
+                <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.65" />
+                <stop offset="60%" stop-color="#38bdf8" stop-opacity="0.22" />
+                <stop offset="100%" stop-color="#38bdf8" stop-opacity="0" />
+              </radialGradient>
+            </defs>
+            <path d="M48 48 L22 8 A46 46 0 0 1 74 8 Z" fill="url(#clubify-heading-beam)" />
+          </svg>
+        `;
+        headingConeRef.current = cone;
+
+        const ping = document.createElement('span');
+        ping.className = 'absolute w-10 h-10 rounded-full bg-sky-400/30 animate-ping';
+        const ring = document.createElement('span');
+        ring.className = 'absolute w-6 h-6 rounded-full bg-sky-400/25';
+        const dot = document.createElement('span');
+        dot.className =
+          'relative w-4 h-4 rounded-full bg-sky-400 border-2 border-white shadow-lg shadow-sky-500/70';
+
+        wrap.appendChild(cone);
+        wrap.appendChild(ping);
+        wrap.appendChild(ring);
+        wrap.appendChild(dot);
       }
-      cone.innerHTML = `
-        <svg viewBox="0 0 96 96" class="w-24 h-24 overflow-visible">
-          <defs>
-            <radialGradient id="clubify-heading-beam" cx="50%" cy="50%" r="50%">
-              <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.65" />
-              <stop offset="60%" stop-color="#38bdf8" stop-opacity="0.22" />
-              <stop offset="100%" stop-color="#38bdf8" stop-opacity="0" />
-            </radialGradient>
-          </defs>
-          <path d="M48 48 L22 8 A46 46 0 0 1 74 8 Z" fill="url(#clubify-heading-beam)" />
-        </svg>
-      `;
-      headingConeRef.current = cone;
-
-      const ping = document.createElement('span');
-      ping.className = 'absolute w-10 h-10 rounded-full bg-sky-400/30 animate-ping';
-      const ring = document.createElement('span');
-      ring.className = 'absolute w-6 h-6 rounded-full bg-sky-400/25';
-      const dot = document.createElement('span');
-      dot.className =
-        'relative w-4 h-4 rounded-full bg-sky-400 border-2 border-white shadow-lg shadow-sky-500/70';
-
-      wrap.appendChild(cone);
-      wrap.appendChild(ping);
-      wrap.appendChild(ring);
-      wrap.appendChild(dot);
 
       userMarkerRef.current = new maplibregl.Marker({ element: wrap, anchor: 'center' })
         .setLngLat([effectiveGps.lng, effectiveGps.lat])
@@ -1253,7 +1426,7 @@ export function UnifiedCityMap({
         });
       }
     }
-  }, [effectiveGps?.lat, effectiveGps?.lng, compact, leftInsetPx, mapReadyTick]);
+  }, [effectiveGps?.lat, effectiveGps?.lng, compact, leftInsetPx, mapReadyTick, isNavMode]);
 
   // 4. In-App Live Route (Real FOSSGIS OSRM Pedestrian & Car Profiles + Turn-by-Turn Steps)
   useEffect(() => {
@@ -1266,6 +1439,7 @@ export function UnifiedCityMap({
 
     if (!routeMode || !activeVenue || activeVenue.lat == null || activeVenue.lng == null) {
       src?.setData(EMPTY_FC);
+      (map.getSource(ROUTE_NEXT_SOURCE_ID) as maplibregl.GeoJSONSource | undefined)?.setData(EMPTY_FC);
       setRouteInfo(null);
       setActiveStepIdx(0);
       lastRouteOriginRef.current = null;
@@ -1409,12 +1583,20 @@ export function UnifiedCityMap({
       const parsedSteps: NavStep[] = maneuvers.map((m: any, idx: number) => {
         const mapped = mapValhallaManeuver(Number(m.type));
         const loc = coords[m.begin_shape_index ?? 0] || coords[coords.length - 1];
+        const exitNum = m.sign?.exit_number_elements?.[0]?.text;
+        const highwayShield = m.sign?.exit_branch_elements?.[0]?.text || m.sign?.exit_toward_elements?.[0]?.text;
+        const exitBadge = exitNum
+          ? `Exit ${exitNum}`
+          : highwayShield
+            ? String(highwayShield).slice(0, 14)
+            : undefined;
         return {
           id: idx,
           type: mapped.type,
           modifier: mapped.modifier,
           street: Array.isArray(m.street_names) ? m.street_names[0] || '' : '',
           instruction: String(m.instruction || '').trim(),
+          exitBadge,
           distanceM: Math.round((Number(m.length) || 0) * 1000),
           durationS: Math.round(Number(m.time) || 0),
           location: loc,
@@ -1509,7 +1691,7 @@ export function UnifiedCityMap({
           : t.homeExp.discover.noWaitShort;
 
       const wrap = document.createElement('div');
-      wrap.className = 'flex flex-col items-center pointer-events-none z-30';
+      wrap.className = 'flex flex-col items-center pointer-events-none z-[5]';
       const beacon = document.createElement('div');
       beacon.className = 'relative flex items-center justify-center';
       const ping = document.createElement('span');
@@ -1536,6 +1718,92 @@ export function UnifiedCityMap({
         .addTo(map);
     }
   }, [activeVenue, compact, t.homeExp.discover.noWaitShort]);
+
+  // 5b. Project Flat Asphalt Turn Arrow (Apple/Google-Maps Style) + White Turn Segment Highlight
+  useEffect(() => {
+    const map = mapRef.current;
+    turnMarkerRef.current?.remove();
+    turnMarkerRef.current = null;
+    const nextSrc = map?.getSource(ROUTE_NEXT_SOURCE_ID) as maplibregl.GeoJSONSource | undefined;
+
+    if (!map || compact || !isNavMode || !routeInfo?.steps?.length) {
+      nextSrc?.setData(EMPTY_FC);
+      return;
+    }
+
+    const cur = routeInfo.steps[activeStepIdx];
+    const nxt = routeInfo.steps[activeStepIdx + 1];
+    const turnStep =
+      cur && cur.type !== 'depart' && cur.type !== 'arrive'
+        ? cur
+        : nxt && nxt.type !== 'arrive'
+          ? nxt
+          : null;
+
+    if (!turnStep?.location) {
+      nextSrc?.setData(EMPTY_FC);
+      return;
+    }
+
+    // Extract the ~35m road segment right around the upcoming turn so it glows crisp white!
+    const allCoords = routeCoordsRef.current;
+    let closestIdx = -1;
+    let bestDist = Infinity;
+    for (let i = 0; i < allCoords.length; i++) {
+      const d = haversineKm(allCoords[i][1], allCoords[i][0], turnStep.location[1], turnStep.location[0]);
+      if (d < bestDist) {
+        bestDist = d;
+        closestIdx = i;
+      }
+    }
+
+    let arrowPos: [number, number] = turnStep.location;
+    let arrowBearing = 0;
+
+    if (closestIdx >= 0 && allCoords.length >= 2) {
+      // Exact meter-based slice: 18m before the corner -> corner -> 18m AFTER the corner onto the new street!
+      const turnSlice = sliceRouteByMeters(allCoords, closestIdx, 18, 18);
+      if (turnSlice.length >= 2) {
+        nextSrc?.setData({
+          type: 'FeatureCollection',
+          features: [
+            {
+              type: 'Feature',
+              properties: {},
+              geometry: { type: 'LineString', coordinates: turnSlice },
+            },
+          ],
+        });
+        const tipFrom = turnSlice[turnSlice.length - 2];
+        const tipTo = turnSlice[turnSlice.length - 1];
+        if (tipFrom && tipTo && (tipFrom[0] !== tipTo[0] || tipFrom[1] !== tipTo[1])) {
+          arrowBearing = bearingDeg(tipFrom, tipTo);
+          arrowPos = tipTo;
+        }
+      }
+    } else {
+      nextSrc?.setData(EMPTY_FC);
+    }
+
+    // Seamless pure-white chevron integrated cleanly at the outgoing end of the white turn line
+    const el = document.createElement('div');
+    el.className = 'pointer-events-none flex items-center justify-center z-[6]';
+    el.innerHTML = `
+      <svg viewBox="0 0 24 24" class="w-4 h-4 drop-shadow-[0_0_5px_rgba(139,92,246,0.95)]">
+        <path d="M12 2 L21 19 L12 14.5 L3 19 Z" fill="#ffffff" />
+      </svg>
+    `;
+
+    turnMarkerRef.current = new maplibregl.Marker({
+      element: el,
+      anchor: 'center',
+      pitchAlignment: 'map',
+      rotationAlignment: 'map',
+      rotation: arrowBearing,
+    })
+      .setLngLat(arrowPos)
+      .addTo(map);
+  }, [isNavMode, routeInfo?.steps, activeStepIdx, compact]);
 
   // 6. Smoothly center camera in the exact VISIBLE map region (never hidden under Cards or Sheet!)
   useEffect(() => {
@@ -1726,22 +1994,32 @@ export function UnifiedCityMap({
     if (!activeVenue || !routeInfo) return;
     hapticTap('light');
     const origin =
-      typeof window !== 'undefined' && window.location.origin.startsWith('http')
+      typeof window !== 'undefined' &&
+      window.location.origin.startsWith('http') &&
+      !window.location.hostname.includes('localhost')
         ? window.location.origin
         : 'https://clubify-v3.vercel.app';
-    const shareUrl = `${origin}/discover?venue=${encodeURIComponent(activeVenue.slug)}`;
+    // Points to dynamic OpenGraph endpoint so WhatsApp/iMessage renders a rich preview card with the real venue photo!
+    const shareUrl = `${origin}/api/v1/public/share/venue/${encodeURIComponent(activeVenue.slug)}`;
     const addressLine = [activeVenue.address, activeVenue.city].filter(Boolean).join(', ');
-    const crowdStatus = t.ui.crowd[activeVenue.crowdLevel] || '';
+    const modePhrase =
+      language === 'en'
+        ? routeMode === 'driving'
+          ? 'Driving to'
+          : 'Walking to'
+        : routeMode === 'driving'
+          ? 'Bin mit dem Auto unterwegs zu'
+          : 'Bin zu Fuß unterwegs zu';
 
     const text =
       language === 'en'
-        ? `📍 *${activeVenue.name}*${addressLine ? ` (${addressLine})` : ''}\n🕒 ETA *${arrivalTimeLabel}* (~${routeInfo.durationMin} min)${crowdStatus ? `\n✨ Vibe: ${crowdStatus}` : ''}\n\nJoin on Clubify 👇`
-        : `📍 *${activeVenue.name}*${addressLine ? ` (${addressLine})` : ''}\n🕒 Ankunft ca. *${arrivalTimeLabel}* (~${routeInfo.durationMin} min)${crowdStatus ? `\n✨ Status: ${crowdStatus}` : ''}\n\nKomm dazu auf Clubify 👇`;
+        ? `${modePhrase} *${activeVenue.name}*${addressLine ? ` (${addressLine})` : ''}.\nETA *${arrivalTimeLabel}* (~${routeInfo.durationMin} min)`
+        : `${modePhrase} *${activeVenue.name}*${addressLine ? ` (${addressLine})` : ''}.\nAnkunft ca. *${arrivalTimeLabel}* (~${routeInfo.durationMin} min)`;
 
     if (typeof navigator !== 'undefined' && navigator.share) {
       try {
         await navigator.share({
-          title: `${activeVenue.name} · Clubify`,
+          title: `${activeVenue.name} · CLUBIFY`,
           text,
           url: shareUrl,
         });
@@ -1805,10 +2083,10 @@ export function UnifiedCityMap({
   }, [activeVenue]);
 
   const arrivalTimeLabel = useMemo(() => {
-    if (!routeInfo || routeInfo.loading) return '';
+    if (!routeInfo || routeInfo.durationMin <= 0) return '';
     const eta = new Date(Date.now() + routeInfo.durationMin * 60_000);
     return eta.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-  }, [routeInfo]);
+  }, [routeInfo?.durationMin]);
 
   const currentStep = routeInfo?.steps?.[activeStepIdx] || null;
   const nextStep = routeInfo?.steps?.[activeStepIdx + 1] || null;
@@ -1861,70 +2139,151 @@ export function UnifiedCityMap({
           </div>
 
           {/* ═══════════════════════════════════════════════════════════════════
-              MOBILE-ONLY TURN-BY-TURN LIVE NAVIGATION BANNER (Desktop stays clean route preview!)
+              MOBILE-ONLY TURN-BY-TURN LIVE NAVIGATION BANNER
+              (Dynamic Exit/Turn Countdown + Lane Guidance + Attached "Dann: ↪" Pill!)
              ═══════════════════════════════════════════════════════════════════ */}
           {isNavMode && (
-            <div className="lg:hidden absolute top-[max(0.75rem,var(--safe-top))] inset-x-3 sm:inset-x-auto sm:left-1/2 sm:-translate-x-1/2 sm:w-[440px] z-30 flex flex-col gap-1.5">
+            <div className="lg:hidden absolute top-[max(0.75rem,var(--safe-top))] inset-x-3 sm:inset-x-auto sm:left-1/2 sm:-translate-x-1/2 sm:w-[440px] z-30 flex flex-col">
               <button
                 type="button"
                 onClick={() => setStepsExpanded((v) => !v)}
-                className="w-full text-left rounded-2xl bg-zinc-950/95 backdrop-blur-2xl border border-violet-500/35 p-3 shadow-2xl shadow-black/75 flex items-center gap-3 cursor-pointer"
+                className="w-full text-left rounded-2xl bg-zinc-950/96 backdrop-blur-2xl border border-violet-500/40 overflow-hidden shadow-2xl shadow-black/80 cursor-pointer"
               >
-                <div className="w-12 h-12 rounded-xl bg-violet-600 text-white flex items-center justify-center shrink-0 shadow-lg shadow-violet-600/40">
-                  {routeInfo?.loading ? (
-                    <Loader2 className="w-6 h-6 animate-spin" />
-                  ) : currentStep ? (
-                    <ManeuverIcon
-                      type={currentStep.type}
-                      modifier={currentStep.modifier}
-                      className="w-6 h-6"
-                    />
-                  ) : (
-                    <Navigation className="w-6 h-6" />
+                <div className="p-3 flex items-center gap-3">
+                  <div className="w-12 h-12 rounded-xl bg-violet-600 text-white flex items-center justify-center shrink-0 shadow-lg shadow-violet-600/40">
+                    {routeInfo?.loading && !currentStep ? (
+                      <Loader2 className="w-6 h-6 animate-spin" />
+                    ) : currentStep ? (
+                      <ManeuverIcon
+                        type={currentStep.type}
+                        modifier={currentStep.modifier}
+                        className="w-6 h-6"
+                      />
+                    ) : (
+                      <Navigation className="w-6 h-6" />
+                    )}
+                  </div>
+
+                  <div className="min-w-0 flex-1">
+                    {routeInfo?.loading && !currentStep ? (
+                      <div className="text-sm font-semibold text-zinc-200">
+                        {tp('Route wird berechnet...')}
+                      </div>
+                    ) : currentStep ? (
+                      <>
+                        <div className="flex items-center gap-2 flex-wrap">
+                          {currentStep.type !== 'arrive' && liveStepDistanceM > 0 && (
+                            <span className="text-xl font-extrabold text-white tracking-tight tabular-nums leading-none">
+                              {formatMeters(liveStepDistanceM)}
+                            </span>
+                          )}
+                          {currentStep.exitBadge && (
+                            <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-sky-600 text-white tracking-tight">
+                              {currentStep.exitBadge}
+                            </span>
+                          )}
+                          {effectiveGps && (
+                            <span className="text-[10px] font-semibold uppercase tracking-wider px-1.5 py-0.5 rounded-md bg-sky-500/15 text-sky-300 border border-sky-400/25">
+                              GPS
+                            </span>
+                          )}
+                        </div>
+                        <div className="mt-0.5 text-xs sm:text-sm font-semibold text-zinc-100 leading-snug line-clamp-2">
+                          {getManeuverLabel(currentStep, tp)}
+                        </div>
+                      </>
+                    ) : null}
+                  </div>
+
+                  {routeInfo && routeInfo.steps.length > 1 && (
+                    <div className="w-7 h-7 rounded-lg bg-white/5 flex items-center justify-center text-zinc-400 shrink-0">
+                      {stepsExpanded ? (
+                        <ChevronUp className="w-4 h-4" />
+                      ) : (
+                        <ChevronDown className="w-4 h-4" />
+                      )}
+                    </div>
                   )}
                 </div>
 
-                <div className="min-w-0 flex-1">
-                  {routeInfo?.loading ? (
-                    <div className="text-sm font-semibold text-zinc-200">
-                      {tp('Route wird berechnet...')}
-                    </div>
-                  ) : currentStep ? (
-                    <>
-                      <div className="flex items-baseline gap-2">
-                        {currentStep.type !== 'arrive' && liveStepDistanceM > 0 && (
-                          <span className="text-lg font-extrabold text-white tracking-tight">
-                            {formatMeters(liveStepDistanceM)}
-                          </span>
-                        )}
-                        {effectiveGps && (
-                          <span className="text-[10px] font-semibold uppercase tracking-wider px-1.5 py-0.5 rounded-md bg-sky-500/15 text-sky-300 border border-sky-400/25">
-                            GPS
-                          </span>
-                        )}
+                {/* Lane Guidance Bar (Driving Mode when approaching a turn or highway exit!) */}
+                {routeMode === 'driving' &&
+                  currentStep &&
+                  liveStepDistanceM <= 800 &&
+                  (() => {
+                    const lanes = getLaneGuidance(currentStep);
+                    if (!lanes) return null;
+                    return (
+                      <div className="px-3 py-2 bg-violet-950/55 border-t border-white/10 flex items-center justify-center gap-4">
+                        {lanes.map((lane, i) => (
+                          <div key={i} className="flex items-center gap-4">
+                            {i > 0 && <span className="h-5 border-l border-dashed border-white/25" />}
+                            {lane.dir === 'left' ? (
+                              <CornerUpLeft
+                                className={`w-5 h-5 ${
+                                  lane.active ? 'text-white scale-110' : 'text-white/30'
+                                }`}
+                              />
+                            ) : lane.dir === 'right' ? (
+                              <CornerUpRight
+                                className={`w-5 h-5 ${
+                                  lane.active ? 'text-white scale-110' : 'text-white/30'
+                                }`}
+                              />
+                            ) : (
+                              <ArrowUp
+                                className={`w-5 h-5 ${
+                                  lane.active ? 'text-white scale-110' : 'text-white/30'
+                                }`}
+                              />
+                            )}
+                          </div>
+                        ))}
                       </div>
-                      <div className="text-xs sm:text-sm font-semibold text-zinc-100 leading-snug truncate">
-                        {getManeuverLabel(currentStep, tp)}
-                      </div>
-                      {nextStep && (
-                        <div className="mt-0.5 text-[11px] text-zinc-400 truncate">
-                          {tp('Danach')}: {getManeuverLabel(nextStep, tp)}
-                        </div>
-                      )}
-                    </>
-                  ) : null}
-                </div>
+                    );
+                  })()}
 
-                {routeInfo && routeInfo.steps.length > 1 && (
-                  <div className="w-7 h-7 rounded-lg bg-white/5 flex items-center justify-center text-zinc-400 shrink-0">
-                    {stepsExpanded ? (
-                      <ChevronUp className="w-4 h-4" />
-                    ) : (
-                      <ChevronDown className="w-4 h-4" />
-                    )}
-                  </div>
-                )}
+                {/* Dynamic Exit / Turn Approach Countdown Progress Bar (ticks smoothly as you get closer!) */}
+                {currentStep &&
+                  currentStep.type !== 'arrive' &&
+                  currentStep.distanceM > 0 &&
+                  liveStepDistanceM <= (routeMode === 'driving' ? 600 : 200) && (
+                    <div className="h-1 w-full bg-white/10 overflow-hidden">
+                      <div
+                        className="h-full bg-gradient-to-r from-violet-400 to-white transition-all duration-300"
+                        style={{
+                          width: `${Math.max(
+                            6,
+                            Math.min(
+                              100,
+                              Math.round(
+                                (1 -
+                                  liveStepDistanceM /
+                                    Math.max(
+                                      currentStep.distanceM,
+                                      routeMode === 'driving' ? 600 : 200
+                                    )) *
+                                  100
+                              )
+                            )
+                          )}%`,
+                        }}
+                      />
+                    </div>
+                  )}
               </button>
+
+              {/* Google-Maps-Style Attached "Dann: ↪" Next-Step Pill tucked under top-left! */}
+              {nextStep && !stepsExpanded && (
+                <div className="self-start ml-2 -mt-[1px] px-3 py-1.5 rounded-b-xl bg-zinc-900/95 backdrop-blur-xl border border-t-0 border-violet-500/35 shadow-xl inline-flex items-center gap-2 text-xs font-bold text-zinc-100">
+                  <span className="text-zinc-400 font-semibold">{tp('Danach')}:</span>
+                  <ManeuverIcon
+                    type={nextStep.type}
+                    modifier={nextStep.modifier}
+                    className="w-4 h-4 text-violet-300"
+                  />
+                </div>
+              )}
 
               {/* Expandable Full Step-by-Step List */}
               {stepsExpanded && routeInfo && routeInfo.steps.length > 0 && (
@@ -1972,7 +2331,7 @@ export function UnifiedCityMap({
 
           {/* Right-Side Floating Map Controls (GPS, Zoom +/−, 3D Tilt) */}
           <div
-            className={`absolute right-3.5 z-10 flex flex-col gap-1.5 ${
+            className={`absolute right-3.5 z-20 flex flex-col gap-1.5 ${
               isNavMode ? 'top-28 lg:top-16' : 'top-16'
             }`}
           >
@@ -2215,7 +2574,7 @@ export function UnifiedCityMap({
                       {tp('Übersicht')}
                     </button>
 
-                    {routeInfo && !routeInfo.loading && (
+                    {routeInfo && routeInfo.durationMin > 0 && (
                       <button
                         type="button"
                         onClick={handleShareEta}
@@ -2228,14 +2587,21 @@ export function UnifiedCityMap({
                   </div>
 
                   <div className="rounded-2xl bg-zinc-950/95 backdrop-blur-2xl border border-white/15 p-3 shadow-2xl shadow-black/80 flex flex-col gap-2.5">
-                    {/* Top Row: ETA, Distance & Exit Button */}
+                    {/* Top Row: ETA, Distance & Exit Button (Zero flicker while switching modes!) */}
                     <div className="flex items-center justify-between gap-2">
                       <div className="min-w-0">
-                        <div className="flex items-baseline gap-2">
-                          <span className="text-xl font-extrabold text-white tracking-tight">
-                            {routeInfo?.loading ? '…' : `${routeInfo?.durationMin ?? 0} min`}
+                        <div
+                          className={`flex items-baseline gap-2 transition-opacity duration-200 ${
+                            routeInfo?.loading ? 'opacity-60' : 'opacity-100'
+                          }`}
+                        >
+                          <span className="text-xl font-extrabold text-white tracking-tight inline-flex items-center gap-1.5">
+                            {routeInfo && routeInfo.durationMin > 0 ? `${routeInfo.durationMin} min` : '…'}
+                            {routeInfo?.loading && (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin text-violet-400" />
+                            )}
                           </span>
-                          {routeInfo && !routeInfo.loading && (
+                          {routeInfo && routeInfo.distanceKm > 0 && (
                             <span className="text-xs font-medium text-zinc-400">
                               {routeInfo.distanceKm.toFixed(1).replace('.', ',')} km
                               {arrivalTimeLabel ? ` · ${tp('Ankunft')} ${arrivalTimeLabel}` : ''}
@@ -2299,7 +2665,7 @@ export function UnifiedCityMap({
                         {hasAnyMobilityPartner && (
                           <div className="relative">
                             {rideMenuOpen && (
-                              <div className="absolute bottom-11 left-0 w-60 rounded-2xl bg-zinc-950/98 backdrop-blur-2xl border border-white/15 p-2.5 shadow-2xl shadow-black/85 space-y-1.5 z-40">
+                              <div className="absolute bottom-11 right-0 w-56 max-w-[calc(100vw-2rem)] rounded-2xl bg-zinc-950/98 backdrop-blur-2xl border border-white/15 p-2.5 shadow-2xl shadow-black/85 space-y-1.5 z-40">
                                 <div className="px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-zinc-500">
                                   {tp('Fahrt buchen')}
                                 </div>

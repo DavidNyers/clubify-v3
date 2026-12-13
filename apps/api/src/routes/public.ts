@@ -272,3 +272,62 @@ publicRoutes.post('/mobility-partners/click', async (c) => {
     .onConflictDoUpdate({ target: settings.key, set: { value: String(nextCount), updatedAt: now } });
   return c.json({ ok: true, clicks: nextCount });
 });
+
+// Dynamic OpenGraph Social Share Preview for WhatsApp / iMessage / Telegram (renders real venue photo!)
+function escapeHtmlAttr(str: string): string {
+  return str
+    .replace(/&/g, '&amp;')
+    .replace(/"/g, '&quot;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+publicRoutes.get('/share/venue/:slug', async (c) => {
+  const slug = c.req.param('slug');
+  const [venue] = await db
+    .select()
+    .from(venues)
+    .where(eq(venues.slug, slug));
+
+  const title = venue ? `${venue.name} · CLUBIFY` : 'CLUBIFY — Nightlife, Events & VIP';
+  const desc = venue
+    ? [
+        [venue.address, venue.city].filter(Boolean).join(', '),
+        venue.waitMinutes > 0 ? `Wartezeit ~${venue.waitMinutes} min` : 'Kein Anstehen',
+        'Live-Status, Route & VIP-Tische auf Clubify',
+      ]
+        .filter(Boolean)
+        .join(' · ')
+    : 'Live-Auslastung, QR-Tickets & VIP-Tische auf Clubify.';
+  const image =
+    venue?.coverImageUrl ||
+    'https://images.unsplash.com/photo-1514525253161-7a46d19cd819?auto=format&fit=crop&w=1200&q=80';
+  const targetPath = `/discover?venue=${encodeURIComponent(slug)}`;
+
+  const html = `<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8" />
+  <title>${escapeHtmlAttr(title)}</title>
+  <meta property="og:site_name" content="CLUBIFY" />
+  <meta property="og:type" content="website" />
+  <meta property="og:title" content="${escapeHtmlAttr(title)}" />
+  <meta property="og:description" content="${escapeHtmlAttr(desc)}" />
+  <meta property="og:image" content="${escapeHtmlAttr(image)}" />
+  <meta property="og:image:width" content="1200" />
+  <meta property="og:image:height" content="630" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="${escapeHtmlAttr(title)}" />
+  <meta name="twitter:description" content="${escapeHtmlAttr(desc)}" />
+  <meta name="twitter:image" content="${escapeHtmlAttr(image)}" />
+</head>
+<body style="background:#07070b;color:#fff;font-family:sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0">
+  <script>window.location.replace(${JSON.stringify(targetPath)});</script>
+  <a href="${escapeHtmlAttr(targetPath)}" style="color:#a78bfa">${escapeHtmlAttr(title)} öffnen…</a>
+</body>
+</html>`;
+
+  return c.html(html, 200, {
+    'Cache-Control': 'public, max-age=300',
+  });
+});
