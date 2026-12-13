@@ -1790,6 +1790,20 @@ const CLUBIFY_PHRASES: Record<string, Record<Exclude<Language, 'de'>, string>> =
   'Bewerbung erhalten!': { en: 'Application received!', es: '¡Solicitud recibida!', it: 'Candidatura ricevuta!', fr: 'Demande reçue !' },
   'Als Gast registrieren': { en: 'Register as guest', es: 'Registrarse como invitado', it: 'Registrati come ospite', fr: 'Inscription invité' },
   'Demo-Zugänge': { en: 'Demo accounts', es: 'Cuentas demo', it: 'Account demo', fr: 'Comptes démo' },
+
+  // Live Map Routing, Controls & Legend
+  'Route anzeigen': { en: 'Show route', es: 'Ver ruta', it: 'Mostra percorso', fr: 'Voir itinéraire' },
+  'Zu Fuß': { en: 'Walk', es: 'A pie', it: 'A piedi', fr: 'À pied' },
+  'Auto': { en: 'Drive', es: 'Coche', it: 'Auto', fr: 'Voiture' },
+  'Öffis': { en: 'Transit', es: 'Transporte', it: 'Mezzi', fr: 'Transports' },
+  'Mein Standort': { en: 'My location', es: 'Mi ubicación', it: 'La mia posizione', fr: 'Ma position' },
+  '3D-Ansicht': { en: '3D view', es: 'Vista 3D', it: 'Vista 3D', fr: 'Vue 3D' },
+  'Entspannt': { en: 'Chill', es: 'Tranquilo', it: 'Tranquillo', fr: 'Calme' },
+  'Gut besucht': { en: 'Lively', es: 'Animado', it: 'Affollato', fr: 'Animé' },
+  'Voll': { en: 'Busy', es: 'Lleno', it: 'Pieno', fr: 'Complet' },
+  'Stopp': { en: 'At capacity', es: 'Aforo máx.', it: 'Stop', fr: 'Fermé' },
+  'Route wird berechnet...': { en: 'Calculating route...', es: 'Calculando ruta...', it: 'Calcolo percorso...', fr: 'Calcul en cours...' },
+  'ab Zentrum': { en: 'from center', es: 'desde el centro', it: 'dal centro', fr: 'du centre' },
 };
 
 const DYNAMIC_PREFIX_REPLACEMENTS: Array<[string, Record<Exclude<Language, 'de'>, string>]> = [

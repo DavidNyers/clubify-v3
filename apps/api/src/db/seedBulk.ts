@@ -170,6 +170,36 @@ const REVIEW_TEXTS = [
   'Coole Location mit besonderem Flair, am Wochenende früh kommen lohnt sich.',
 ];
 
+function pickCityForVenue(name: string, fallbackIdx: number) {
+  const n = name.toLowerCase();
+  const find = (cityName: string) => CITIES.find((c) => c.name === cityName)!;
+  if (/wien|vienna|donaukanal|gürtel|karlsplatz|babenberger|schwarzenberg|vieipee|platzhirsch|grelle forelle|flex |sass |u4 |camera club|ponyhof|fluc |celeste|chaya fuera|kramladen|roxy |loos |roberto |hammond|truth & dare|miranda|tür 7|needle vinyl|dino’s|krypt |luster |aurora rooftop|josef |eberts |kanzlei |planter’s|kleinod|if dogs|matiki|lamee|neni am wasser|heuer am|mon ami/.test(n)) {
+    return find('Wien');
+  }
+  if (/graz|p\.p\.c\.|dom im berg|kottulinsky|niesenberger|katze katze|ernst fuchs|rangoon|o’carolan|amouro|postgarage|monkeys|cohibar|kalte ente|churchill|baristas|area 5/.test(n)) {
+    return find('Graz');
+  }
+  if (/salzburg|half moon|rockhouse|mentors|burdock|mayday bar|darwins|alchimiste|take five|daimler|watzmann|segabar|stiegl|stein rooftop|pepe’s|szenario/.test(n)) {
+    return find('Salzburg');
+  }
+  if (/linz|remembar|kapu |solaris|musikpark|frau dietrich|lennox|jägerstüberl|sky garden|bar am kai|cembrankeller|cheeese|posthof|sputnik|cubar|walker |glorious bastards|stadtliebe|chelsea pub|empire st/.test(n)) {
+    return find('Linz');
+  }
+  if (/innsbruck|tante emma|queens club|hofgarten|blue chip|kater noster|360°|liquid diary|fuchs & hase|stage 12|krahvogel|dachsbau|weekender|filou|p\.m\.k\.|tribaun|6020|galway|machete|zappa/.test(n)) {
+    return find('Innsbruck');
+  }
+  if (/klagenfurt|villach|wörthersee|bollwerk|stereo club|fritz club|gates bar|hafenstadt|magdas|velvet monkey|fabrik |kamasutra|nachtschicht|mausefalle|drop in|1516 |lakeside|augustin|freudenhaus|kult bar/.test(n)) {
+    return find('Klagenfurt');
+  }
+  if (/münchen|089|p1 |blitz music|rote sonne|harry klein|bahnwärter|schumann’s|gabányi|pusser’s|ory bar|werksviertel|neuraum|drella|milchbar|sweet club|zephyr|circle bar|trisoux|flushing meadows|negroni/.test(n)) {
+    return find('München');
+  }
+  if (/zürich|kaufleuten|hive |friedas|klaus underground|supermarket|old crow|widder bar|tales bar|bar münster|clouds bar|mascotte|plaza klub|jade club|exil |aura |kronenhalle|raygrodski|bar basso|dante bar|george bar/.test(n)) {
+    return find('Zürich');
+  }
+  return CITIES[fallbackIdx % CITIES.length];
+}
+
 function jitter(base: number, seed: number, spread = 0.04): number {
   const s = Math.sin(seed * 91.3458) * 43758.5453;
   const frac = s - Math.floor(s);
@@ -255,7 +285,7 @@ export async function seedBulkData(ctx: {
   // 2. +52 Clubs & +52 Bars (= +104 Venues -> 111 Total!) with 5-language translations
   const bulkVenueRows: any[] = [];
   CLUB_NAMES.forEach((name, idx) => {
-    const city = CITIES[idx % CITIES.length];
+    const city = pickCityForVenue(name, idx);
     const street = city.streets[idx % city.streets.length];
     const g1 = GENRES[idx % GENRES.length];
     const g2 = GENRES[(idx + 2) % GENRES.length];
@@ -319,7 +349,7 @@ export async function seedBulkData(ctx: {
   });
 
   BAR_NAMES.forEach((name, idx) => {
-    const city = CITIES[(idx + 2) % CITIES.length];
+    const city = pickCityForVenue(name, idx + 2);
     const street = city.streets[idx % city.streets.length];
     const d1 = DRINKS[idx % DRINKS.length];
     const d2 = DRINKS[(idx + 3) % DRINKS.length];
