@@ -155,6 +155,7 @@ interface NavStep {
   type: string;
   modifier: string;
   street: string;
+  instruction?: string;
   distanceM: number;
   durationS: number;
   location: [number, number]; // [lng, lat]
@@ -177,6 +178,30 @@ interface HoveredPinState {
 
 const SOURCE_ID = 'clubify-points';
 const ROUTE_SOURCE_ID = 'clubify-route';
+
+function getDynamicNavCamera(mode: RouteMode | null, speedKmh: number): { zoom: number; pitch: number } {
+  if (mode !== 'driving') {
+    return { zoom: 17.5, pitch: 52 };
+  }
+  if (speedKmh > 90) return { zoom: 14.6, pitch: 42 };
+  if (speedKmh > 55) return { zoom: 15.5, pitch: 46 };
+  if (speedKmh > 25) return { zoom: 16.4, pitch: 50 };
+  return { zoom: 17.3, pitch: 54 };
+}
+
+function parseOsmMaxSpeed(raw: string | undefined): number | null {
+  if (!raw) return null;
+  const s = raw.trim().toLowerCase();
+  const numMatch = s.match(/^(\d{2,3})/);
+  if (numMatch) {
+    const val = Number(numMatch[1]);
+    return val >= 10 && val <= 160 ? val : null;
+  }
+  if (s.includes('urban') || s.includes('city')) return 50;
+  if (s.includes('rural')) return 100;
+  if (s.includes('motorway')) return 130;
+  return null;
+}
 
 function formatMeters(m: number): string {
   if (m < 1000) {
@@ -227,7 +252,53 @@ function buildSpokenInstruction(step: NavStep, lang: string, tp: (s: string) => 
   return `In ${dist}, ${lowerFirst}.`;
 }
 
+function decodePolyline6(str: string): Array<[number, number]> {
+  const coords: Array<[number, number]> = [];
+  let index = 0;
+  let lat = 0;
+  let lng = 0;
+  while (index < str.length) {
+    let shift = 0;
+    let result = 0;
+    let b: number;
+    do {
+      b = str.charCodeAt(index++) - 63;
+      result |= (b & 0x1f) << shift;
+      shift += 5;
+    } while (b >= 0x20);
+    lat += result & 1 ? ~(result >> 1) : result >> 1;
+
+    shift = 0;
+    result = 0;
+    do {
+      b = str.charCodeAt(index++) - 63;
+      result |= (b & 0x1f) << shift;
+      shift += 5;
+    } while (b >= 0x20);
+    lng += result & 1 ? ~(result >> 1) : result >> 1;
+
+    coords.push([lng / 1e6, lat / 1e6]);
+  }
+  return coords;
+}
+
+function mapValhallaManeuver(vType: number): { type: string; modifier: string } {
+  if (vType === 4 || vType === 5 || vType === 6) return { type: 'arrive', modifier: 'straight' };
+  if (vType === 9) return { type: 'turn', modifier: 'slight right' };
+  if (vType === 10) return { type: 'turn', modifier: 'right' };
+  if (vType === 11) return { type: 'turn', modifier: 'sharp right' };
+  if (vType === 12 || vType === 13) return { type: 'turn', modifier: 'uturn' };
+  if (vType === 14) return { type: 'turn', modifier: 'sharp left' };
+  if (vType === 15) return { type: 'turn', modifier: 'left' };
+  if (vType === 16) return { type: 'turn', modifier: 'slight left' };
+  if (vType === 26 || vType === 27) return { type: 'roundabout', modifier: 'right' };
+  return { type: 'depart', modifier: 'straight' };
+}
+
 function getManeuverLabel(step: NavStep, tp: (s: string) => string): string {
+  if (step.instruction && step.instruction.trim()) {
+    return step.instruction.replace(/\.$/, '');
+  }
   const { type, modifier, street } = step;
   if (type === 'arrive') return tp('Ziel erreicht');
 
@@ -337,7 +408,10 @@ export function UnifiedCityMap({
     lat: number;
     lng: number;
     heading: number | null;
+    speedKmh: number;
   } | null>(null);
+  const [speedLimitKmh, setSpeedLimitKmh] = useState<number | null>(null);
+  const lastSpeedLimitQueryRef = useRef<{ lat: number; lng: number; at: number } | null>(null);
   const [compassHeading, setCompassHeading] = useState<number | null>(null);
   const compassHeadingRef = useRef<number | null>(null);
   compassHeadingRef.current = compassHeading;
@@ -558,10 +632,16 @@ export function UnifiedCityMap({
     }
     const watchId = navigator.geolocation.watchPosition(
       (pos) => {
+        const rawSpeedMs = pos.coords.speed;
+        const speedKmh =
+          typeof rawSpeedMs === 'number' && Number.isFinite(rawSpeedMs) && rawSpeedMs > 0.4
+            ? Math.round(rawSpeedMs * 3.6)
+            : 0;
         const next = {
           lat: pos.coords.latitude,
           lng: pos.coords.longitude,
           heading: Number.isFinite(pos.coords.heading) ? pos.coords.heading : null,
+          speedKmh,
         };
         setLiveGps(next);
 
@@ -604,7 +684,50 @@ export function UnifiedCityMap({
     };
   }, [compact, gpsActive, isNavMode, routeInfo?.fromCenter]);
 
-  // Auto-advance Turn-by-Turn step & camera follow as live GPS moves
+  // Live OpenStreetMap Speed Limit (maxspeed) lookup while in Driving Navigation Mode
+  useEffect(() => {
+    if (!isNavMode || routeMode !== 'driving' || !effectiveGps) {
+      if (routeMode !== 'driving') setSpeedLimitKmh(null);
+      return;
+    }
+    const now = Date.now();
+    const prev = lastSpeedLimitQueryRef.current;
+    if (
+      prev &&
+      now - prev.at < 15_000 &&
+      haversineKm(prev.lat, prev.lng, effectiveGps.lat, effectiveGps.lng) * 1000 < 120
+    ) {
+      return;
+    }
+    lastSpeedLimitQueryRef.current = { lat: effectiveGps.lat, lng: effectiveGps.lng, at: now };
+
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(() => controller.abort(), 4500);
+    const query = `[out:json][timeout:4];way(around:35,${effectiveGps.lat},${effectiveGps.lng})["highway"]["maxspeed"];out tags 1;`;
+
+    fetch('https://overpass-api.de/api/interpreter', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: `data=${encodeURIComponent(query)}`,
+      signal: controller.signal,
+    })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        const parsed = parseOsmMaxSpeed(data?.elements?.[0]?.tags?.maxspeed);
+        if (parsed != null) setSpeedLimitKmh(parsed);
+      })
+      .catch(() => {
+        // Silently ignore Overpass timeouts / rate limits
+      })
+      .finally(() => window.clearTimeout(timeoutId));
+
+    return () => {
+      window.clearTimeout(timeoutId);
+      controller.abort();
+    };
+  }, [isNavMode, routeMode, effectiveGps?.lat, effectiveGps?.lng]);
+
+  // Auto-advance Turn-by-Turn step & dynamic speed-adaptive 3D camera follow as live GPS moves
   const lastSpokenStepRef = useRef<string>('');
   useEffect(() => {
     if (!isNavMode || !liveGps || !routeInfo?.steps?.length) return;
@@ -623,15 +746,16 @@ export function UnifiedCityMap({
       setActiveStepIdx(nextIdx);
     }
 
-    // 3D Follow Camera when active: always keep user centered cleanly in lower third!
+    // Dynamic Speed-Adaptive 3D Follow Camera when active: zooms out at higher speeds, zooms in for turns!
     if (followCamera && mapRef.current) {
+      const cam = getDynamicNavCamera(routeMode, liveGps.speedKmh);
       mapRef.current.easeTo({
         center: [liveGps.lng, liveGps.lat],
-        zoom: routeMode === 'foot' ? 17.2 : 16.4,
-        pitch: 52,
+        zoom: cam.zoom,
+        pitch: cam.pitch,
         padding: { top: 150, bottom: 200, left: 20, right: 20 },
         bearing: compassHeadingRef.current ?? liveGps.heading ?? mapRef.current.getBearing(),
-        duration: 550,
+        duration: 600,
       });
     }
   }, [isNavMode, liveGps, routeInfo?.steps, activeStepIdx, followCamera, routeMode]);
@@ -1104,15 +1228,30 @@ export function UnifiedCityMap({
 
     if (pendingFlyToUserRef.current) {
       pendingFlyToUserRef.current = false;
-      const canvasWidth = containerRef.current?.clientWidth || window.innerWidth;
-      const clampedLeft = Math.min(leftInsetPx, Math.max(0, Math.floor(canvasWidth * 0.68)));
-      map.flyTo({
-        center: [effectiveGps.lng, effectiveGps.lat],
-        zoom: 14.8,
-        padding: { top: 48, bottom: 48, left: clampedLeft + 28, right: 32 },
-        duration: 750,
-        essential: true,
-      });
+      if (isNavMode) {
+        const cam = getDynamicNavCamera(routeMode, liveGps?.speedKmh ?? 0);
+        setFollowCamera(true);
+        setIs3D(true);
+        map.easeTo({
+          center: [effectiveGps.lng, effectiveGps.lat],
+          zoom: cam.zoom,
+          pitch: cam.pitch,
+          padding: { top: 150, bottom: 200, left: 20, right: 20 },
+          bearing: compassHeadingRef.current ?? effectiveGps.heading ?? 0,
+          duration: 650,
+          essential: true,
+        });
+      } else {
+        const canvasWidth = containerRef.current?.clientWidth || window.innerWidth;
+        const clampedLeft = Math.min(leftInsetPx, Math.max(0, Math.floor(canvasWidth * 0.68)));
+        map.flyTo({
+          center: [effectiveGps.lng, effectiveGps.lat],
+          zoom: 15.2,
+          padding: { top: 48, bottom: 48, left: clampedLeft + 28, right: 32 },
+          duration: 750,
+          essential: true,
+        });
+      }
     }
   }, [effectiveGps?.lat, effectiveGps?.lng, compact, leftInsetPx, mapReadyTick]);
 
@@ -1173,8 +1312,9 @@ export function UnifiedCityMap({
         .addTo(map);
     }
 
+    let cancelled = false;
     const controller = new AbortController();
-    const timeoutId = window.setTimeout(() => controller.abort(), 7000);
+    const timeoutId = window.setTimeout(() => controller.abort(), 8000);
     setRouteInfo((prev) => ({
       durationMin: prev?.durationMin ?? 0,
       distanceKm: prev?.distanceKm ?? 0,
@@ -1185,126 +1325,169 @@ export function UnifiedCityMap({
     setActiveStepIdx(0);
 
     const fitRouteBounds = (coords: Array<[number, number]>) => {
+      const isMobile = typeof window !== 'undefined' && window.innerWidth < 1024;
+      const canvasWidth = containerRef.current?.clientWidth || (typeof window !== 'undefined' ? window.innerWidth : 1200);
+      const clampedLeft = isMobile ? 0 : Math.min(leftInsetPx, Math.max(0, Math.floor(canvasWidth * 0.68)));
       const bounds = new maplibregl.LngLatBounds();
       for (const c of coords) bounds.extend(c);
       map.fitBounds(bounds, {
-        padding: { top: 135, bottom: 165, left: 48, right: 56 },
+        padding: isMobile
+          ? { top: 135, bottom: 185, left: 48, right: 56 }
+          : { top: 64, bottom: 115, left: clampedLeft + 44, right: 64 },
         maxZoom: 16.2,
         duration: 650,
       });
     };
 
-    const url =
-      routeMode === 'foot'
-        ? `https://routing.openstreetmap.de/routed-foot/route/v1/foot/${startLng},${startLat};${activeVenue.lng},${activeVenue.lat}?overview=full&geometries=geojson&steps=true`
-        : `https://routing.openstreetmap.de/routed-car/route/v1/driving/${startLng},${startLat};${activeVenue.lng},${activeVenue.lat}?overview=full&geometries=geojson&steps=true`;
+    const applyResolvedRoute = (
+      coords: Array<[number, number]>,
+      distKm: number,
+      durMin: number,
+      parsedSteps: NavStep[]
+    ) => {
+      if (cancelled) return;
+      const feature: GeoJSON.FeatureCollection = {
+        type: 'FeatureCollection',
+        features: [
+          {
+            type: 'Feature',
+            properties: {},
+            geometry: { type: 'LineString', coordinates: coords },
+          },
+        ],
+      };
+      src?.setData(feature);
+      routeCoordsRef.current = coords;
 
-    fetch(url, { signal: controller.signal })
-      .then((r) => (r.ok ? r.json() : Promise.reject(new Error('OSRM failed'))))
-      .then((data) => {
-        const route = data?.routes?.[0];
-        if (!route?.geometry?.coordinates?.length) throw new Error('No route');
-        const feature: GeoJSON.FeatureCollection = {
-          type: 'FeatureCollection',
-          features: [
-            {
-              type: 'Feature',
-              properties: {},
-              geometry: route.geometry,
-            },
-          ],
-        };
-        src?.setData(feature);
-        routeCoordsRef.current = route.geometry.coordinates;
+      setRouteInfo({
+        durationMin: Math.max(1, durMin),
+        distanceKm: Math.max(0.1, distKm),
+        loading: false,
+        fromCenter: !useGps,
+        steps: parsedSteps,
+      });
 
-        const rawSteps: any[] = route.legs?.[0]?.steps || [];
-        const parsedSteps: NavStep[] = rawSteps
-          .filter((s: any) => s.maneuver?.type === 'arrive' || (s.distance ?? 0) >= 8)
-          .map((s: any, idx: number) => ({
-            id: idx,
-            type: s.maneuver?.type || 'turn',
-            modifier: s.maneuver?.modifier || 'straight',
-            street: (s.name || '').trim(),
-            distanceM: Math.round(s.distance || 0),
-            durationS: Math.round(s.duration || 0),
-            location: (s.maneuver?.location || [activeVenue.lng!, activeVenue.lat!]) as [
-              number,
-              number,
-            ],
-          }));
-
-        const distKm = Math.max(0.1, Math.round((route.distance / 1000) * 10) / 10);
-        const durMin = Math.max(1, Math.round(route.duration / 60));
-
-        setRouteInfo({
-          durationMin: durMin,
-          distanceKm: distKm,
-          loading: false,
-          fromCenter: !useGps,
-          steps: parsedSteps,
+      if (useGps && effectiveGps && typeof window !== 'undefined' && window.innerWidth < 1024) {
+        const cam = getDynamicNavCamera(routeMode, liveGps?.speedKmh ?? 0);
+        setFollowCamera(true);
+        setIs3D(true);
+        map.easeTo({
+          center: [effectiveGps.lng, effectiveGps.lat],
+          zoom: cam.zoom,
+          pitch: cam.pitch,
+          padding: { top: 150, bottom: 200, left: 20, right: 20 },
+          bearing: compassHeadingRef.current ?? effectiveGps.heading ?? map.getBearing(),
+          duration: 600,
         });
-        if (useGps && effectiveGps) {
-          // Immediately lock onto the user's OWN GPS position in 3D heading-up perspective!
-          setFollowCamera(true);
-          setIs3D(true);
-          map.easeTo({
-            center: [effectiveGps.lng, effectiveGps.lat],
-            zoom: routeMode === 'foot' ? 17.2 : 16.4,
-            pitch: 52,
-            padding: { top: 150, bottom: 200, left: 20, right: 20 },
-            bearing: compassHeadingRef.current ?? effectiveGps.heading ?? map.getBearing(),
-            duration: 600,
-          });
-        } else {
-          fitRouteBounds(route.geometry.coordinates);
-        }
+      } else {
+        fitRouteBounds(coords);
+      }
+    };
+
+    // Primary: Valhalla (fast ~500ms, real pedestrian footpaths & auto, native 5-language instructions)
+    const fetchValhalla = async () => {
+      const payload = {
+        locations: [
+          { lat: startLat, lon: startLng },
+          { lat: activeVenue.lat!, lon: activeVenue.lng! },
+        ],
+        costing: routeMode === 'foot' ? 'pedestrian' : 'auto',
+        language: SPEECH_LANG[language] || 'de-DE',
+      };
+      const res = await fetch(
+        `https://valhalla1.openstreetmap.de/route?json=${encodeURIComponent(JSON.stringify(payload))}`,
+        { signal: controller.signal }
+      );
+      if (!res.ok) throw new Error('Valhalla HTTP error');
+      const data = await res.json();
+      const leg = data?.trip?.legs?.[0];
+      if (!leg?.shape) throw new Error('Valhalla empty shape');
+      const coords = decodePolyline6(leg.shape);
+      if (coords.length < 2) throw new Error('Valhalla short shape');
+
+      const maneuvers: any[] = leg.maneuvers || [];
+      const parsedSteps: NavStep[] = maneuvers.map((m: any, idx: number) => {
+        const mapped = mapValhallaManeuver(Number(m.type));
+        const loc = coords[m.begin_shape_index ?? 0] || coords[coords.length - 1];
+        return {
+          id: idx,
+          type: mapped.type,
+          modifier: mapped.modifier,
+          street: Array.isArray(m.street_names) ? m.street_names[0] || '' : '',
+          instruction: String(m.instruction || '').trim(),
+          distanceM: Math.round((Number(m.length) || 0) * 1000),
+          durationS: Math.round(Number(m.time) || 0),
+          location: loc,
+        };
+      });
+
+      const distKm = Math.round((Number(data.trip.summary?.length) || 0.1) * 10) / 10;
+      const durMin = Math.round((Number(data.trip.summary?.time) || 60) / 60);
+      applyResolvedRoute(coords, distKm, durMin, parsedSteps);
+    };
+
+    // Backup: FOSSGIS OSRM (routed-foot / routed-car)
+    const fetchOsrmBackup = async () => {
+      const url =
+        routeMode === 'foot'
+          ? `https://routing.openstreetmap.de/routed-foot/route/v1/foot/${startLng},${startLat};${activeVenue.lng},${activeVenue.lat}?overview=full&geometries=geojson&steps=true`
+          : `https://routing.openstreetmap.de/routed-car/route/v1/driving/${startLng},${startLat};${activeVenue.lng},${activeVenue.lat}?overview=full&geometries=geojson&steps=true`;
+      const res = await fetch(url, { signal: controller.signal });
+      if (!res.ok) throw new Error('OSRM HTTP error');
+      const data = await res.json();
+      const route = data?.routes?.[0];
+      if (!route?.geometry?.coordinates?.length) throw new Error('OSRM no route');
+      const rawSteps: any[] = route.legs?.[0]?.steps || [];
+      const parsedSteps: NavStep[] = rawSteps
+        .filter((s: any) => s.maneuver?.type === 'arrive' || (s.distance ?? 0) >= 8)
+        .map((s: any, idx: number) => ({
+          id: idx,
+          type: s.maneuver?.type || 'turn',
+          modifier: s.maneuver?.modifier || 'straight',
+          street: (s.name || '').trim(),
+          distanceM: Math.round(s.distance || 0),
+          durationS: Math.round(s.duration || 0),
+          location: (s.maneuver?.location || [activeVenue.lng!, activeVenue.lat!]) as [number, number],
+        }));
+      const distKm = Math.round((route.distance / 1000) * 10) / 10;
+      const durMin = Math.round(route.duration / 60);
+      applyResolvedRoute(route.geometry.coordinates, distKm, durMin, parsedSteps);
+    };
+
+    fetchValhalla()
+      .catch(() => {
+        if (cancelled) return;
+        return fetchOsrmBackup();
       })
       .catch(() => {
-        if (controller.signal.aborted && !mapRef.current) return;
+        if (cancelled) return;
         const straightCoords: Array<[number, number]> = [
           [startLng, startLat],
           [activeVenue.lng!, activeVenue.lat!],
         ];
-        src?.setData({
-          type: 'FeatureCollection',
-          features: [
-            {
-              type: 'Feature',
-              properties: {},
-              geometry: { type: 'LineString', coordinates: straightCoords },
-            },
-          ],
-        });
-        routeCoordsRef.current = straightCoords;
         const distKm = Math.max(
           0.1,
           Math.round(haversineKm(startLat, startLng, activeVenue.lat!, activeVenue.lng!) * 10) / 10
         );
         const speedKmh = routeMode === 'foot' ? 4.8 : 28;
-        setRouteInfo({
-          durationMin: Math.max(1, Math.round((distKm / speedKmh) * 60)),
-          distanceKm: distKm,
-          loading: false,
-          fromCenter: !useGps,
-          steps: [
-            {
-              id: 0,
-              type: 'depart',
-              modifier: 'straight',
-              street: activeVenue.name,
-              distanceM: Math.round(distKm * 1000),
-              durationS: Math.round((distKm / speedKmh) * 3600),
-              location: [activeVenue.lng!, activeVenue.lat!],
-            },
-          ],
-        });
-        fitRouteBounds(straightCoords);
+        applyResolvedRoute(straightCoords, distKm, Math.round((distKm / speedKmh) * 60), [
+          {
+            id: 0,
+            type: 'depart',
+            modifier: 'straight',
+            street: activeVenue.name,
+            distanceM: Math.round(distKm * 1000),
+            durationS: Math.round((distKm / speedKmh) * 3600),
+            location: [activeVenue.lng!, activeVenue.lat!],
+          },
+        ]);
       })
       .finally(() => {
         window.clearTimeout(timeoutId);
       });
 
     return () => {
+      cancelled = true;
       window.clearTimeout(timeoutId);
       controller.abort();
     };
@@ -1431,25 +1614,26 @@ export function UnifiedCityMap({
     const map = mapRef.current;
     if (effectiveGps && map) {
       if (isNavMode) {
+        const cam = getDynamicNavCamera(routeMode, liveGps?.speedKmh ?? 0);
         setFollowCamera(true);
         setIs3D(true);
         map.easeTo({
           center: [effectiveGps.lng, effectiveGps.lat],
-          zoom: routeMode === 'foot' ? 17.2 : 16.4,
-          pitch: 52,
+          zoom: cam.zoom,
+          pitch: cam.pitch,
           padding: { top: 150, bottom: 200, left: 20, right: 20 },
           bearing: compassHeadingRef.current ?? effectiveGps.heading ?? 0,
           duration: 600,
+          essential: true,
         });
       } else {
-        // Toggle live Heading-Up follow on regular map when tapping 🎯 while already on GPS
         const nextFollow = !followCamera;
         setFollowCamera(nextFollow);
         const canvasWidth = containerRef.current?.clientWidth || window.innerWidth;
         const clampedLeft = Math.min(leftInsetPx, Math.max(0, Math.floor(canvasWidth * 0.68)));
         map.flyTo({
           center: [effectiveGps.lng, effectiveGps.lat],
-          zoom: nextFollow ? 16 : 14.8,
+          zoom: nextFollow ? 16.2 : 14.8,
           pitch: nextFollow ? 42 : 0,
           bearing: nextFollow ? (effectiveGps.heading ?? 0) : 0,
           padding: { top: 48, bottom: 48, left: clampedLeft + 28, right: 32 },
@@ -1460,6 +1644,17 @@ export function UnifiedCityMap({
     } else {
       pendingFlyToUserRef.current = true;
       setFollowCamera(true);
+      if (isNavMode && map && lastRouteOriginRef.current) {
+        const cam = getDynamicNavCamera(routeMode, 0);
+        setIs3D(true);
+        map.easeTo({
+          center: [lastRouteOriginRef.current.lng, lastRouteOriginRef.current.lat],
+          zoom: cam.zoom,
+          pitch: cam.pitch,
+          padding: { top: 150, bottom: 200, left: 20, right: 20 },
+          duration: 600,
+        });
+      }
       detectNearMe();
     }
   };
@@ -1530,23 +1725,36 @@ export function UnifiedCityMap({
   const handleShareEta = async () => {
     if (!activeVenue || !routeInfo) return;
     hapticTap('light');
+    const origin =
+      typeof window !== 'undefined' && window.location.origin.startsWith('http')
+        ? window.location.origin
+        : 'https://clubify-v3.vercel.app';
+    const shareUrl = `${origin}/discover?venue=${encodeURIComponent(activeVenue.slug)}`;
+    const addressLine = [activeVenue.address, activeVenue.city].filter(Boolean).join(', ');
+    const crowdStatus = t.ui.crowd[activeVenue.crowdLevel] || '';
+
     const text =
       language === 'en'
-        ? `On my way to ${activeVenue.name} — ~${routeInfo.durationMin} min (ETA ${arrivalTimeLabel}) via Clubify`
-        : `Bin in ~${routeInfo.durationMin} min bei ${activeVenue.name} (Ankunft ${arrivalTimeLabel}) – via Clubify`;
+        ? `📍 *${activeVenue.name}*${addressLine ? ` (${addressLine})` : ''}\n🕒 ETA *${arrivalTimeLabel}* (~${routeInfo.durationMin} min)${crowdStatus ? `\n✨ Vibe: ${crowdStatus}` : ''}\n\nJoin on Clubify 👇`
+        : `📍 *${activeVenue.name}*${addressLine ? ` (${addressLine})` : ''}\n🕒 Ankunft ca. *${arrivalTimeLabel}* (~${routeInfo.durationMin} min)${crowdStatus ? `\n✨ Status: ${crowdStatus}` : ''}\n\nKomm dazu auf Clubify 👇`;
+
     if (typeof navigator !== 'undefined' && navigator.share) {
       try {
-        await navigator.share({ title: activeVenue.name, text });
+        await navigator.share({
+          title: `${activeVenue.name} · Clubify`,
+          text,
+          url: shareUrl,
+        });
         return;
       } catch {
         // User cancelled or share unavailable — fall through to clipboard
       }
     }
     try {
-      await navigator.clipboard.writeText(text);
+      await navigator.clipboard.writeText(`${text}\n${shareUrl}`);
       toast(tp('Ankunftszeit kopiert!'), 'success');
     } catch {
-      toast(text, 'info');
+      toast(`${text} ${shareUrl}`, 'info');
     }
   };
 
@@ -1632,7 +1840,7 @@ export function UnifiedCityMap({
     <div
       className={
         isNavMode
-          ? 'fixed inset-0 z-[75] w-full h-full bg-[#07070D]'
+          ? 'fixed inset-0 z-[75] lg:relative lg:inset-auto lg:z-auto w-full h-full bg-[#07070D]'
           : 'relative w-full h-full bg-[#07070D]'
       }
     >
@@ -1640,23 +1848,23 @@ export function UnifiedCityMap({
 
       {!compact && (
         <>
-          {/* Top-Left Live Count Pill (Hidden in Fullscreen Navigation Mode!) */}
-          {!isNavMode && (
-            <div
-              style={{ left: `${leftInsetPx + 14}px` }}
-              className="inline-flex absolute top-3.5 z-10 px-3 py-1.5 rounded-full bg-zinc-950/85 backdrop-blur-xl border border-white/12 text-xs text-zinc-200 items-center gap-1.5 shadow-xl pointer-events-none transition-[left] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)]"
-            >
-              <MapPin className="w-3.5 h-3.5 text-violet-400" />
-              <span className="font-semibold text-white">{cityLabel || t.homeExp.hero.cityAll}</span>
-              <span className="text-zinc-400">· {pointCount}</span>
-            </div>
-          )}
+          {/* Top-Left Live Count Pill (Always visible on Desktop, hidden in Mobile Fullscreen Nav!) */}
+          <div
+            style={{ left: `${leftInsetPx + 14}px` }}
+            className={`${
+              isNavMode ? 'hidden lg:inline-flex' : 'inline-flex'
+            } absolute top-3.5 z-10 px-3 py-1.5 rounded-full bg-zinc-950/85 backdrop-blur-xl border border-white/12 text-xs text-zinc-200 items-center gap-1.5 shadow-xl pointer-events-none transition-[left] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)]`}
+          >
+            <MapPin className="w-3.5 h-3.5 text-violet-400" />
+            <span className="font-semibold text-white">{cityLabel || t.homeExp.hero.cityAll}</span>
+            <span className="text-zinc-400">· {pointCount}</span>
+          </div>
 
           {/* ═══════════════════════════════════════════════════════════════════
-              TURN-BY-TURN LIVE NAVIGATION BANNER (Fullscreen Top-Center on Mobile & Desktop)
+              MOBILE-ONLY TURN-BY-TURN LIVE NAVIGATION BANNER (Desktop stays clean route preview!)
              ═══════════════════════════════════════════════════════════════════ */}
           {isNavMode && (
-            <div className="absolute top-[max(0.75rem,var(--safe-top))] inset-x-3 sm:inset-x-auto sm:left-1/2 sm:-translate-x-1/2 sm:w-[440px] z-30 flex flex-col gap-1.5">
+            <div className="lg:hidden absolute top-[max(0.75rem,var(--safe-top))] inset-x-3 sm:inset-x-auto sm:left-1/2 sm:-translate-x-1/2 sm:w-[440px] z-30 flex flex-col gap-1.5">
               <button
                 type="button"
                 onClick={() => setStepsExpanded((v) => !v)}
@@ -1923,10 +2131,10 @@ export function UnifiedCityMap({
           {activeVenue?.lat != null && activeVenue?.lng != null && (
             <>
               {isNavMode ? (
-                <div className="absolute inset-x-3 bottom-[max(0.75rem,var(--safe-bottom))] sm:inset-x-auto sm:left-1/2 sm:-translate-x-1/2 sm:w-[440px] sm:bottom-5 z-30 flex flex-col gap-2">
-                  {/* Arrival Banner (< 50m from venue door!) */}
+                <div className="absolute inset-x-3 bottom-[max(0.75rem,var(--safe-bottom))] sm:inset-x-auto sm:left-1/2 sm:-translate-x-1/2 sm:w-[440px] lg:left-auto lg:translate-x-0 lg:right-4 lg:bottom-4 lg:w-[390px] z-30 flex flex-col gap-2">
+                  {/* Arrival Banner (< 50m from venue door — Mobile only!) */}
                   {isArrivedAtVenue && (
-                    <div className="rounded-2xl bg-emerald-950/95 backdrop-blur-2xl border border-emerald-400/40 p-3 shadow-2xl flex items-center justify-between gap-2.5">
+                    <div className="lg:hidden rounded-2xl bg-emerald-950/95 backdrop-blur-2xl border border-emerald-400/40 p-3 shadow-2xl flex items-center justify-between gap-2.5">
                       <div className="flex items-center gap-2.5 min-w-0">
                         <span className="w-9 h-9 rounded-xl bg-emerald-500/20 text-emerald-300 flex items-center justify-center shrink-0">
                           <CheckCircle2 className="w-5 h-5" />
@@ -1955,8 +2163,36 @@ export function UnifiedCityMap({
                     </div>
                   )}
 
-                  {/* Quick Floating Action Pills: Zentrieren (3D Compass) + Gesamtroute Übersicht + ETA Teilen */}
-                  <div className="flex items-center gap-1.5 flex-wrap">
+                  {/* Live Speedometer (km/h) & EU Speed Limit Sign in Driving Mode (Mobile only!) */}
+                  {routeMode === 'driving' && (
+                    <div className="lg:hidden flex items-center gap-2 self-start">
+                      <div
+                        className={`px-3 py-1.5 rounded-2xl backdrop-blur-xl border shadow-xl flex items-baseline gap-1 transition-colors ${
+                          speedLimitKmh != null && (liveGps?.speedKmh ?? 0) > speedLimitKmh + 5
+                            ? 'bg-rose-950/90 border-rose-400/50 text-rose-200'
+                            : 'bg-zinc-950/92 border-white/15 text-white'
+                        }`}
+                      >
+                        <span className="text-lg font-extrabold tabular-nums leading-none">
+                          {liveGps?.speedKmh ?? 0}
+                        </span>
+                        <span className="text-[10px] font-semibold text-zinc-400">km/h</span>
+                      </div>
+                      {speedLimitKmh != null && (
+                        <div
+                          title={`Max ${speedLimitKmh} km/h`}
+                          className="w-10 h-10 rounded-full bg-white border-[3.5px] border-rose-600 shadow-xl flex items-center justify-center shrink-0"
+                        >
+                          <span className="text-xs font-black text-zinc-950 tabular-nums leading-none">
+                            {speedLimitKmh}
+                          </span>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Quick Floating Action Pills: Zentrieren + Übersicht + ETA Teilen (Mobile only!) */}
+                  <div className="lg:hidden flex items-center gap-1.5 flex-wrap">
                     <button
                       type="button"
                       onClick={handleLocateMe}
@@ -2147,8 +2383,8 @@ export function UnifiedCityMap({
                         )}
                       </div>
 
-                      {/* Audio & Vibration Controls Popover */}
-                      <div className="relative flex items-center gap-1">
+                      {/* Audio & Vibration Controls Popover (Mobile only — Desktop doesn't need voice/haptics!) */}
+                      <div className="lg:hidden relative flex items-center gap-1">
                         {audioMenuOpen && (
                           <div className="absolute bottom-11 right-0 w-64 rounded-2xl bg-zinc-950/98 backdrop-blur-2xl border border-white/15 p-3.5 shadow-2xl shadow-black/85 space-y-3 z-40">
                             {/* Voice Toggle */}
