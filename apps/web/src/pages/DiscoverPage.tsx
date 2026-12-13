@@ -1596,7 +1596,7 @@ export function DiscoverPage({
         } ${
           showMobileMap
             ? 'shrink-0 px-3.5 sm:px-6 pt-2.5 pb-2.5 border-b border-black/8 dark:border-white/[0.06] bg-white/95 dark:bg-[#07070D]/95'
-            : 'flex-1 min-w-0 px-3.5 sm:px-6 xl:px-7 pt-3 sm:pt-5 pb-36 md:pb-24 lg:pb-8 space-y-4 sm:space-y-5 overflow-x-hidden'
+            : 'flex-1 min-w-0 px-3.5 sm:px-6 xl:px-7 pt-3 sm:pt-5 pb-40 md:pb-24 lg:pb-8 space-y-4 sm:space-y-5 overflow-x-hidden'
         }`}
       >
         {/* Top Controls: Ultra-Slim Mobile Header (Thumb-Pill lives at bottom!) + Full Desktop Toolbar */}
@@ -2170,66 +2170,68 @@ export function DiscoverPage({
       )}
 
       {/* ═══════════════════════════════════════════════════════════════════════
-          MOBILE / TABLET FLOATING THUMB-ZONE ACTION PILL (Airbnb / Apple Maps Style!)
-          Right above the Mobile Dock — effortless 1-handed Search · Filter · Map!
+          MOBILE / TABLET DOCKED THUMB-ZONE ACTION BAR (Apple Music Mini-Bar Style!)
+          Cleanly docked above the 4-tab dock with soft bottom scrim — zero awkward overlap!
          ═══════════════════════════════════════════════════════════════════════ */}
       {!sheetOpen && !mobileSheet && (
-        <div className="lg:hidden fixed left-1/2 -translate-x-1/2 bottom-[calc(4.85rem+var(--safe-bottom))] md:bottom-6 z-[38] max-w-[calc(100vw-1.5rem)]">
-          <div className="inline-flex items-center gap-0.5 p-1 rounded-full bg-white/95 dark:bg-[#12121D]/95 backdrop-blur-2xl border border-black/12 dark:border-white/15 shadow-[0_12px_36px_rgba(0,0,0,0.48)]">
-            <button
-              type="button"
-              onClick={() => {
-                hapticTap('light');
-                setMobileSheet('search');
-              }}
-              className={`h-9 px-3.5 rounded-full inline-flex items-center gap-1.5 text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer ${
-                search.trim()
-                  ? 'bg-violet-600/15 text-violet-600 dark:text-violet-300'
-                  : 'text-zinc-800 dark:text-zinc-100 hover:bg-black/5 dark:hover:bg-white/[0.08]'
-              }`}
-            >
-              <Search className="w-3.5 h-3.5 text-violet-400 shrink-0" />
-              <span className="max-w-[92px] truncate">{search.trim() || L('Suchen')}</span>
-            </button>
+        <div className="lg:hidden fixed inset-x-0 bottom-0 z-[38] pointer-events-none">
+          {/* Soft bottom gradient scrim so scrolling cards fade cleanly behind the dock */}
+          <div className="h-32 md:h-20 bg-gradient-to-t from-[#F8F8FC] via-[#F8F8FC]/92 to-transparent dark:from-[#050508] dark:via-[#050508]/92 dark:to-transparent" />
+          <div className="absolute inset-x-2.5 bottom-[calc(4.65rem+var(--safe-bottom))] md:bottom-5 pointer-events-auto">
+            <div className="grid grid-cols-[1fr_auto_auto] items-center gap-1.5 p-1.5 rounded-2xl bg-white/95 dark:bg-[#10101A]/95 backdrop-blur-2xl border border-black/10 dark:border-white/12 shadow-[0_10px_30px_rgba(0,0,0,0.45)]">
+              <button
+                type="button"
+                onClick={() => {
+                  hapticTap('light');
+                  setMobileSheet('search');
+                }}
+                className={`h-9 px-3 rounded-xl inline-flex items-center gap-2 text-xs font-medium min-w-0 transition-colors cursor-pointer ${
+                  search.trim()
+                    ? 'bg-violet-600/15 text-violet-600 dark:text-violet-300 font-semibold'
+                    : 'bg-black/[0.04] dark:bg-white/[0.05] text-zinc-500 dark:text-zinc-300 hover:bg-black/8 dark:hover:bg-white/[0.09]'
+                }`}
+              >
+                <Search className="w-3.5 h-3.5 text-violet-400 shrink-0" />
+                <span className="truncate">{search.trim() || L('Suchen')}</span>
+              </button>
 
-            <span className="w-px h-4 bg-black/10 dark:bg-white/12 shrink-0" />
+              <button
+                type="button"
+                onClick={() => {
+                  hapticTap('light');
+                  setMobileSheet('filter');
+                }}
+                className={`h-9 px-3 rounded-xl inline-flex items-center gap-1.5 text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer ${
+                  activeFilterCount > 0
+                    ? 'bg-violet-600/15 text-violet-600 dark:text-violet-300'
+                    : 'text-zinc-700 dark:text-zinc-200 hover:bg-black/5 dark:hover:bg-white/[0.08]'
+                }`}
+              >
+                <SlidersHorizontal className="w-3.5 h-3.5 text-violet-400 shrink-0" />
+                <span>{L('Filter')}</span>
+                {activeFilterCount > 0 && (
+                  <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-violet-600 text-white text-[10px] font-bold inline-flex items-center justify-center">
+                    {activeFilterCount}
+                  </span>
+                )}
+              </button>
 
-            <button
-              type="button"
-              onClick={() => {
-                hapticTap('light');
-                setMobileSheet('filter');
-              }}
-              className={`h-9 px-3.5 rounded-full inline-flex items-center gap-1.5 text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer ${
-                activeFilterCount > 0
-                  ? 'bg-violet-600/15 text-violet-600 dark:text-violet-300'
-                  : 'text-zinc-800 dark:text-zinc-100 hover:bg-black/5 dark:hover:bg-white/[0.08]'
-              }`}
-            >
-              <SlidersHorizontal className="w-3.5 h-3.5 text-violet-400 shrink-0" />
-              <span>{L('Filter')}</span>
-              {activeFilterCount > 0 && (
-                <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-violet-600 text-white text-[10px] font-bold inline-flex items-center justify-center">
-                  {activeFilterCount}
-                </span>
-              )}
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                hapticTap('medium');
-                setWorkspaceView((v) => (v === 'map' ? 'grid' : 'map'));
-              }}
-              className="h-9 px-3.5 rounded-full bg-violet-600 hover:bg-violet-500 text-white inline-flex items-center gap-1.5 text-xs font-semibold whitespace-nowrap shadow-md shadow-violet-600/30 transition-colors cursor-pointer"
-            >
-              {showMobileMap ? (
-                <LayoutGrid className="w-3.5 h-3.5 shrink-0" />
-              ) : (
-                <MapIcon className="w-3.5 h-3.5 shrink-0" />
-              )}
-              <span>{showMobileMap ? dc.viewCards : dc.showMap}</span>
-            </button>
+              <button
+                type="button"
+                onClick={() => {
+                  hapticTap('medium');
+                  setWorkspaceView((v) => (v === 'map' ? 'grid' : 'map'));
+                }}
+                className="h-9 px-3.5 rounded-xl bg-violet-600 hover:bg-violet-500 text-white inline-flex items-center gap-1.5 text-xs font-semibold whitespace-nowrap shadow-md shadow-violet-600/30 transition-colors cursor-pointer"
+              >
+                {showMobileMap ? (
+                  <LayoutGrid className="w-3.5 h-3.5 shrink-0" />
+                ) : (
+                  <MapIcon className="w-3.5 h-3.5 shrink-0" />
+                )}
+                <span>{showMobileMap ? dc.viewCards : dc.showMap}</span>
+              </button>
+            </div>
           </div>
         </div>
       )}

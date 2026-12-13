@@ -241,8 +241,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               </span>
             </Link>
 
-            {/* Global City Selector Pill (synced across Home, Discover, Map & Alliance) */}
-            <div className="relative">
+            {/* Global City Selector Pill (hidden over Home Hero where the Hero search already has it!) */}
+            <div className={`relative ${isHome && !scrolled ? 'hidden md:block' : ''}`}>
               <button
                 type="button"
                 onClick={() => {

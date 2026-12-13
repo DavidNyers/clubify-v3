@@ -34,13 +34,13 @@ export function AdminPageHeader({
   actions?: React.ReactNode;
 }) {
   return (
-    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 shrink-0">
-      <div className="min-w-0 flex items-baseline gap-2.5 flex-wrap">
-        <h1 className="text-lg sm:text-xl font-bold font-display tracking-tight flex items-center gap-2 shrink-0">
+    <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2.5 shrink-0">
+      <div className="min-w-0 flex-1 flex items-baseline gap-2.5 flex-wrap">
+        <h1 className="text-base sm:text-lg lg:text-xl font-bold font-display tracking-tight flex items-center gap-2 min-w-0 break-words">
           {Icon && <Icon className="w-5 h-5 text-violet-500 shrink-0" />}
-          <span>{title}</span>
+          <span className="min-w-0">{title}</span>
         </h1>
-        {subtitle && <p className="text-xs text-zinc-500 truncate hidden lg:block">· {subtitle}</p>}
+        {subtitle && <p className="text-xs text-zinc-500 truncate hidden xl:block">· {subtitle}</p>}
       </div>
       {actions && <div className="flex flex-wrap items-center gap-2 shrink-0">{actions}</div>}
     </div>
@@ -117,7 +117,7 @@ export function AdminToolbar({
   return (
     <div className="glass-card rounded-xl px-2.5 py-2 flex flex-col xl:flex-row xl:items-center justify-between gap-2 shrink-0">
       <div className="flex flex-wrap items-center gap-2 flex-1">
-        <div className="relative flex-1 min-w-[180px] max-w-xs">
+        <div className="relative flex-1 min-w-[140px] sm:min-w-[180px] max-w-xs">
           <Search className="w-3.5 h-3.5 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
           <input
             value={search}

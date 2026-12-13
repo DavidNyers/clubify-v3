@@ -217,6 +217,22 @@ export function DashboardShell({
 
       {/* Nav Links */}
       <nav className="flex-1 overflow-y-auto p-3 space-y-1">
+        {isMobile && isAdmin && (
+          <div className="pb-2.5 mb-2 border-b border-black/8 dark:border-white/[0.07]">
+            <CustomSelect
+              value={currentPreviewValue}
+              onChange={(val) => {
+                setMobileOpen(false);
+                navigate(val);
+              }}
+              ariaLabel="Dashboard wechseln"
+              variant="accent"
+              size="sm"
+              className="w-full"
+              options={ADMIN_PREVIEW_ROLES.map((r) => ({ value: r.path, label: r.label }))}
+            />
+          </div>
+        )}
         {nav.items.map((item) => {
           const Icon = item.icon;
           return (
@@ -290,22 +306,22 @@ export function DashboardShell({
 
   return (
     <div
-      className={`flex bg-[#F7F7FB] dark:bg-[#050508] text-zinc-900 dark:text-zinc-100 ${
-        viewportLocked ? 'min-h-screen md:h-screen md:overflow-hidden' : 'min-h-screen'
+      className={`flex overflow-x-clip bg-[#F7F7FB] dark:bg-[#050508] text-zinc-900 dark:text-zinc-100 ${
+        viewportLocked ? 'min-h-screen lg:h-screen lg:overflow-hidden' : 'min-h-screen'
       }`}
     >
-      {/* Desktop Sidebar */}
+      {/* Desktop Sidebar (lg+ so Mobile & Tablet get full width!) */}
       <aside
-        className={`hidden md:flex flex-col shrink-0 sticky top-0 h-screen bg-white/95 dark:bg-[#0A0A12]/95 border-r border-black/8 dark:border-white/[0.07] transition-all duration-200 ${
+        className={`hidden lg:flex flex-col shrink-0 sticky top-0 h-screen bg-white/95 dark:bg-[#0A0A12]/95 border-r border-black/8 dark:border-white/[0.07] transition-all duration-200 ${
           collapsed ? 'w-[70px]' : 'w-[244px]'
         }`}
       >
         {sidebarContent(false)}
       </aside>
 
-      {/* Mobile Drawer */}
+      {/* Mobile & Tablet Drawer */}
       {mobileOpen && (
-        <div className="fixed inset-0 z-50 md:hidden flex">
+        <div className="fixed inset-0 z-50 lg:hidden flex">
           <div className="fixed inset-0 bg-black/70 backdrop-blur-sm" onClick={() => setMobileOpen(false)} />
           <aside className="relative z-10 w-72 max-w-[85vw] h-full bg-white dark:bg-[#0A0A12] border-r border-black/10 dark:border-white/10 shadow-2xl">
             {sidebarContent(true)}
@@ -314,7 +330,7 @@ export function DashboardShell({
       )}
 
       {/* Main Content (Fluid Ultrawide up to 1920px+) */}
-      <div className={`flex-1 min-w-0 flex flex-col ${viewportLocked ? 'md:h-screen md:overflow-hidden' : ''}`}>
+      <div className={`flex-1 min-w-0 flex flex-col ${viewportLocked ? 'lg:h-screen lg:overflow-hidden' : ''}`}>
         {isAdminPreviewing && (
           <div className="px-4 sm:px-6 py-1.5 bg-gradient-to-r from-violet-600 to-pink-600 text-white text-xs font-bold flex items-center justify-between gap-3 shrink-0">
             <span className="inline-flex items-center gap-2">
@@ -330,12 +346,12 @@ export function DashboardShell({
           </div>
         )}
 
-        <header className="sticky top-0 z-30 h-14 shrink-0 px-4 sm:px-6 bg-white/85 dark:bg-[#06060B]/85 backdrop-blur-xl border-b border-black/8 dark:border-white/[0.07] flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5 min-w-0 shrink-0">
+        <header className="sticky top-0 z-30 h-14 shrink-0 px-3 sm:px-6 bg-white/85 dark:bg-[#06060B]/85 backdrop-blur-xl border-b border-black/8 dark:border-white/[0.07] flex items-center justify-between gap-2 sm:gap-3">
+          <div className="flex items-center gap-2 sm:gap-2.5 min-w-0 flex-1 lg:flex-initial">
             <button
               type="button"
               onClick={() => setMobileOpen(true)}
-              className="md:hidden w-9 h-9 rounded-xl border border-black/10 dark:border-white/10 flex items-center justify-center cursor-pointer"
+              className="lg:hidden w-9 h-9 rounded-xl border border-black/10 dark:border-white/10 flex items-center justify-center shrink-0 cursor-pointer"
               aria-label="Menü öffnen"
             >
               <Menu className="w-5 h-5" />
@@ -345,7 +361,7 @@ export function DashboardShell({
 
           {canGlobalSearch && <AdminGlobalSearch navItems={adminSearchNav} />}
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
             {isAdmin && (
               <CustomSelect
                 value={currentPreviewValue}
@@ -365,10 +381,22 @@ export function DashboardShell({
               ariaLabel="Sprache"
               size="sm"
               menuAlign="right"
-              className="min-w-[116px]"
+              className="hidden sm:inline-block min-w-[116px]"
               options={LANGUAGES.map((l) => ({
                 value: l,
                 label: `${l.toUpperCase()} · ${LANGUAGE_META[l].label}`,
+              }))}
+            />
+            <CustomSelect
+              value={language}
+              onChange={(val) => setLanguage(val as any)}
+              ariaLabel="Sprache"
+              size="sm"
+              menuAlign="right"
+              className="sm:hidden w-[62px]"
+              options={LANGUAGES.map((l) => ({
+                value: l,
+                label: l.toUpperCase(),
               }))}
             />
 
@@ -394,8 +422,8 @@ export function DashboardShell({
         <main
           className={
             viewportLocked
-              ? 'flex-1 min-h-0 flex flex-col overflow-y-auto md:overflow-hidden p-3 sm:p-4 lg:p-5 container-wide'
-              : 'flex-1 p-4 sm:p-6 lg:p-8 2xl:p-10 container-wide'
+              ? 'flex-1 min-h-0 flex flex-col overflow-y-auto lg:overflow-hidden p-3 sm:p-4 lg:p-5 container-wide'
+              : 'flex-1 p-3 sm:p-6 lg:p-8 2xl:p-10 container-wide'
           }
         >
           {children}

@@ -201,18 +201,28 @@ export function AdminGlobalSearch({ navItems }: { navItems: SidebarNavItem[] }) 
 
   return (
     <>
-      {/* Centered Header Trigger Pill */}
+      {/* Mobile/Tablet Compact Trigger Button */}
+      <button
+        type="button"
+        onClick={() => setOpen(true)}
+        aria-label={gs.triggerPlaceholder}
+        className="lg:hidden w-8 h-8 rounded-xl bg-black/[0.04] dark:bg-white/[0.05] hover:bg-black/[0.07] dark:hover:bg-white/[0.09] border border-black/10 dark:border-white/10 flex items-center justify-center text-zinc-500 dark:text-zinc-300 shrink-0 cursor-pointer"
+      >
+        <Search className="w-4 h-4" />
+      </button>
+
+      {/* Desktop Centered Header Trigger Pill */}
       <button
         type="button"
         onClick={() => setOpen(true)}
         data-testid="admin-global-search-trigger"
-        className="flex-1 max-w-md mx-2 px-3 py-1.5 rounded-xl bg-black/[0.04] dark:bg-white/[0.05] hover:bg-black/[0.07] dark:hover:bg-white/[0.09] border border-black/10 dark:border-white/10 hover:border-violet-500/40 flex items-center justify-between gap-2 text-xs text-zinc-500 transition-all cursor-pointer"
+        className="hidden lg:flex flex-1 min-w-0 max-w-md mx-2 px-3 py-1.5 rounded-xl bg-black/[0.04] dark:bg-white/[0.05] hover:bg-black/[0.07] dark:hover:bg-white/[0.09] border border-black/10 dark:border-white/10 hover:border-violet-500/40 items-center justify-between gap-2 text-xs text-zinc-500 transition-all cursor-pointer"
       >
         <span className="flex items-center gap-2 min-w-0">
           <Search className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
           <span className="truncate">{gs.triggerPlaceholder}</span>
         </span>
-        <kbd className="hidden sm:inline-flex items-center px-1.5 py-0.5 rounded-md bg-black/8 dark:bg-white/10 text-[10px] font-mono font-bold text-zinc-500 dark:text-zinc-300 shrink-0">
+        <kbd className="hidden xl:inline-flex items-center px-1.5 py-0.5 rounded-md bg-black/8 dark:bg-white/10 text-[10px] font-mono font-bold text-zinc-500 dark:text-zinc-300 shrink-0">
           {gs.shortcutHint}
         </kbd>
       </button>
