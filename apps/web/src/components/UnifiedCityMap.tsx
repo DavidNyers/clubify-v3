@@ -2,7 +2,13 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import * as maplibregl from 'maplibre-gl';
 import maplibreWorkerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?url';
 import {
+  ArrowUp,
   Car,
+  ChevronDown,
+  ChevronUp,
+  CornerUpLeft,
+  CornerUpRight,
+  Flag,
   Footprints,
   Loader2,
   LocateFixed,
@@ -10,9 +16,13 @@ import {
   Minus,
   Navigation,
   Plus,
+  RotateCcw,
   Sparkles,
   Star,
   TrainFront,
+  Vibrate,
+  Volume2,
+  VolumeX,
   X,
 } from 'lucide-react';
 import {
@@ -21,6 +31,7 @@ import {
   type VenueListItemDTO,
 } from '@clubify/shared';
 import { CITY_COORDS, haversineKm, useApp } from '../lib/context';
+import { hapticNotification, hapticTap } from '../lib/native';
 
 // Ensure MapLibre's module WebWorker resolves to a real JS asset in Vite/Vercel production builds
 maplibregl.setWorkerUrl(maplibreWorkerUrl);
@@ -37,6 +48,84 @@ const EMPTY_FC: GeoJSON.FeatureCollection = {
   features: [],
 };
 
+const SPEECH_LANG: Record<string, string> = {
+  de: 'de-DE',
+  en: 'en-US',
+  es: 'es-ES',
+  it: 'it-IT',
+  fr: 'fr-FR',
+};
+
+const PREFERRED_VOICE_PATTERNS: Record<string, RegExp[]> = {
+  de: [
+    /katja.*natural/i,
+    /amala.*natural/i,
+    /conrad.*natural/i,
+    /google deutsch/i,
+    /(anna|petra|viktor|markus).*(premium|enhanced|siri)/i,
+    /siri/i,
+  ],
+  en: [
+    /(aria|jenny|ava|andrew).*natural/i,
+    /google us english/i,
+    /google uk english/i,
+    /(ava|samantha|allison|daniel).*(premium|enhanced|siri)/i,
+    /siri/i,
+  ],
+  es: [
+    /(elvira|alvaro).*natural/i,
+    /google espa/i,
+    /(monica|mónica|jorge).*(premium|enhanced|siri)/i,
+  ],
+  it: [
+    /(elsa|isabella|diego).*natural/i,
+    /google italiano/i,
+    /(alice|federica|luca).*(premium|enhanced|siri)/i,
+  ],
+  fr: [
+    /(denise|henri).*natural/i,
+    /google fran/i,
+    /(audrey|thomas|amélie).*(premium|enhanced|siri)/i,
+  ],
+};
+
+function pickBestVoice(lang: string): SpeechSynthesisVoice | null {
+  if (typeof window === 'undefined' || !('speechSynthesis' in window)) return null;
+  const voices = window.speechSynthesis.getVoices();
+  if (!voices.length) return null;
+
+  const langPrefix = lang.toLowerCase();
+  const candidates = voices.filter((v) => v.lang.toLowerCase().startsWith(langPrefix));
+  if (!candidates.length) return null;
+
+  const patterns = PREFERRED_VOICE_PATTERNS[langPrefix] || [];
+  let bestVoice = candidates[0];
+  let bestScore = -Infinity;
+
+  for (const voice of candidates) {
+    let score = 0;
+    const name = voice.name;
+
+    // Ranked top-rated neural voices for this language
+    patterns.forEach((rx, idx) => {
+      if (rx.test(name)) score += 100 - idx * 12;
+    });
+
+    // General quality signals
+    if (/natural|neural|premium|enhanced|wavenet/i.test(name)) score += 45;
+    if (/online|google|siri/i.test(name)) score += 30;
+    if (!voice.localService) score += 10; // Cloud neural voices usually sound much clearer
+    if (/hedda|stefan|espeak|compact|desktop/i.test(name)) score -= 35; // Penalize robotic legacy SAPI5 voices
+
+    if (score > bestScore) {
+      bestScore = score;
+      bestVoice = voice;
+    }
+  }
+
+  return bestVoice;
+}
+
 interface UnifiedCityMapProps {
   venues: VenueListItemDTO[];
   events?: EventDTO[];
@@ -45,17 +134,30 @@ interface UnifiedCityMapProps {
   cityLabel?: string;
   compact?: boolean;
   leftInsetPx?: number;
+  autoRouteTick?: number;
+  onClearRoute?: () => void;
   onSelectVenue: (slug: string) => void;
   onSelectEvent?: (ev: EventDTO) => void;
 }
 
 type RouteMode = 'foot' | 'driving';
 
+interface NavStep {
+  id: number;
+  type: string;
+  modifier: string;
+  street: string;
+  distanceM: number;
+  durationS: number;
+  location: [number, number]; // [lng, lat]
+}
+
 interface RouteInfo {
   durationMin: number;
   distanceKm: number;
   loading: boolean;
   fromCenter: boolean;
+  steps: NavStep[];
 }
 
 interface HoveredPinState {
@@ -68,6 +170,102 @@ interface HoveredPinState {
 const SOURCE_ID = 'clubify-points';
 const ROUTE_SOURCE_ID = 'clubify-route';
 
+function formatMeters(m: number): string {
+  if (m < 1000) {
+    const rounded = m < 50 ? Math.max(5, Math.round(m / 5) * 5) : Math.round(m / 10) * 10;
+    return `${rounded} m`;
+  }
+  return `${(m / 1000).toFixed(1).replace('.', ',')} km`;
+}
+
+function formatSpokenDistance(m: number, lang: string): string {
+  if (m < 1000) {
+    const rounded = m < 50 ? Math.max(5, Math.round(m / 5) * 5) : Math.round(m / 10) * 10;
+    if (lang === 'de') return `${rounded} Metern`;
+    if (lang === 'es') return `${rounded} metros`;
+    if (lang === 'it') return `${rounded} metri`;
+    if (lang === 'fr') return `${rounded} mètres`;
+    return `${rounded} meters`;
+  }
+  const km = (m / 1000).toFixed(1);
+  const kmComma = km.replace('.', ',');
+  if (lang === 'de') return `${kmComma} Kilometern`;
+  if (lang === 'es') return `${kmComma} kilómetros`;
+  if (lang === 'it') return `${kmComma} chilometri`;
+  if (lang === 'fr') return `${kmComma} kilomètres`;
+  return `${km} kilometers`;
+}
+
+function buildSpokenInstruction(step: NavStep, lang: string, tp: (s: string) => string): string {
+  if (step.type === 'arrive') {
+    if (lang === 'de') return 'Du hast dein Ziel erreicht.';
+    if (lang === 'es') return 'Has llegado a tu destino.';
+    if (lang === 'it') return 'Sei arrivato a destinazione.';
+    if (lang === 'fr') return 'Vous êtes arrivé à destination.';
+    return 'You have arrived at your destination.';
+  }
+
+  const label = getManeuverLabel(step, tp);
+  const lowerFirst = label.charAt(0).toLowerCase() + label.slice(1);
+  if (step.distanceM < 15) {
+    return `${label}.`;
+  }
+
+  const dist = formatSpokenDistance(step.distanceM, lang);
+  if (lang === 'de') return `In ${dist} ${lowerFirst}.`;
+  if (lang === 'es') return `En ${dist}, ${lowerFirst}.`;
+  if (lang === 'it') return `Tra ${dist}, ${lowerFirst}.`;
+  if (lang === 'fr') return `Dans ${dist}, ${lowerFirst}.`;
+  return `In ${dist}, ${lowerFirst}.`;
+}
+
+function getManeuverLabel(step: NavStep, tp: (s: string) => string): string {
+  const { type, modifier, street } = step;
+  if (type === 'arrive') return tp('Ziel erreicht');
+
+  let action = tp('Geradeaus weiter');
+  if (type === 'roundabout' || type === 'rotary') {
+    action = tp('Kreisverkehr');
+  } else if (modifier === 'left') {
+    action = tp('Links abbiegen');
+  } else if (modifier === 'right') {
+    action = tp('Rechts abbiegen');
+  } else if (modifier === 'slight left') {
+    action = tp('Leicht links halten');
+  } else if (modifier === 'slight right') {
+    action = tp('Leicht rechts halten');
+  } else if (modifier === 'sharp left') {
+    action = tp('Scharf links abbiegen');
+  } else if (modifier === 'sharp right') {
+    action = tp('Scharf rechts abbiegen');
+  } else if (modifier === 'uturn') {
+    action = tp('Wenden');
+  }
+
+  if (street) {
+    return `${action} ${tp('auf')} ${street}`;
+  }
+  return action;
+}
+
+function ManeuverIcon({
+  type,
+  modifier,
+  className = 'w-6 h-6',
+}: {
+  type: string;
+  modifier: string;
+  className?: string;
+}) {
+  if (type === 'arrive') return <Flag className={className} />;
+  if (modifier === 'uturn' || type === 'roundabout' || type === 'rotary') {
+    return <RotateCcw className={className} />;
+  }
+  if (modifier.includes('left')) return <CornerUpLeft className={className} />;
+  if (modifier.includes('right')) return <CornerUpRight className={className} />;
+  return <ArrowUp className={className} />;
+}
+
 export function UnifiedCityMap({
   venues,
   events = [],
@@ -76,6 +274,8 @@ export function UnifiedCityMap({
   cityLabel,
   compact = false,
   leftInsetPx = 0,
+  autoRouteTick = 0,
+  onClearRoute,
   onSelectVenue,
   onSelectEvent,
 }: UnifiedCityMapProps) {
@@ -95,9 +295,37 @@ export function UnifiedCityMap({
   const venuesBySlugRef = useRef<Map<string, VenueListItemDTO>>(new Map());
   const lastCityKeyRef = useRef<string>('');
   const pendingFlyToUserRef = useRef(false);
+  const lastRouteOriginRef = useRef<{ lat: number; lng: number } | null>(null);
 
   const [routeMode, setRouteMode] = useState<RouteMode | null>(null);
   const [routeInfo, setRouteInfo] = useState<RouteInfo | null>(null);
+  const [activeStepIdx, setActiveStepIdx] = useState(0);
+  const [stepsExpanded, setStepsExpanded] = useState(false);
+  const [liveGps, setLiveGps] = useState<{
+    lat: number;
+    lng: number;
+    heading: number | null;
+  } | null>(null);
+  const [followCamera, setFollowCamera] = useState(false);
+  const [voiceEnabled, setVoiceEnabled] = useState(false);
+  const [navVolume, setNavVolume] = useState<number>(() => {
+    try {
+      const saved = Number(localStorage.getItem('clubify_nav_volume'));
+      return Number.isFinite(saved) && saved >= 0 && saved <= 1 ? saved : 0.85;
+    } catch {
+      return 0.85;
+    }
+  });
+  const [hapticsEnabled, setHapticsEnabled] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem('clubify_nav_haptics');
+      return saved === null ? true : saved === '1';
+    } catch {
+      return true;
+    }
+  });
+  const [audioMenuOpen, setAudioMenuOpen] = useState(false);
+  const [rerouteTick, setRerouteTick] = useState(0);
   const [is3D, setIs3D] = useState(false);
   const [hoveredPin, setHoveredPin] = useState<HoveredPinState | null>(null);
 
@@ -110,17 +338,201 @@ export function UnifiedCityMap({
     : null;
   const fallbackCoords = (cityLabel && CITY_COORDS[cityLabel]) || { lat: 48.2082, lng: 16.3738 };
 
+  const isNavMode = !compact && routeMode !== null && activeVenue != null;
+
+  // Effective GPS coordinates (prefer live watchPosition stream, fallback to context userCoords)
+  const effectiveGps = useMemo(() => {
+    if (liveGps) return { lat: liveGps.lat, lng: liveGps.lng, heading: liveGps.heading, isGps: true };
+    if (userCoords?.isGps) return { lat: userCoords.lat, lng: userCoords.lng, heading: null, isGps: true };
+    return null;
+  }, [liveGps, userCoords]);
+
   // Keep lookup maps fresh for hover tooltips & click handlers
   useEffect(() => {
     venuesBySlugRef.current = new Map(venues.map((v) => [v.slug, v]));
     eventsByIdRef.current = new Map(events.map((e) => [e.id, e]));
   }, [venues, events]);
 
-  // Clear active route whenever selected venue changes or closes
+  // Auto-start route when triggered from VenueDetailSheet ("Route")
+  const lastAutoRouteTickRef = useRef(0);
   useEffect(() => {
-    setRouteMode(null);
-    setRouteInfo(null);
-  }, [activeVenueSlug]);
+    if (autoRouteTick > 0 && autoRouteTick !== lastAutoRouteTickRef.current && activeVenueSlug) {
+      lastAutoRouteTickRef.current = autoRouteTick;
+      setRouteMode('foot');
+      setStepsExpanded(false);
+      return;
+    }
+    if (!activeVenueSlug) {
+      setRouteMode(null);
+      setRouteInfo(null);
+      setFollowCamera(false);
+      setStepsExpanded(false);
+    }
+  }, [activeVenueSlug, autoRouteTick]);
+
+  // Resize MapLibre smoothly whenever entering/exiting mobile Fullscreen Navigation Mode
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+    const id = window.setTimeout(() => map.resize(), 60);
+    return () => window.clearTimeout(id);
+  }, [isNavMode]);
+
+  // Live GPS watchPosition while in Navigation Mode (real-time position, auto-advancing turns & off-route rerouting!)
+  useEffect(() => {
+    if (!isNavMode || typeof navigator === 'undefined' || !navigator.geolocation) {
+      return;
+    }
+    const watchId = navigator.geolocation.watchPosition(
+      (pos) => {
+        const next = {
+          lat: pos.coords.latitude,
+          lng: pos.coords.longitude,
+          heading: Number.isFinite(pos.coords.heading) ? pos.coords.heading : null,
+        };
+        setLiveGps(next);
+
+        // If we previously routed from city center (no GPS) and now got real GPS, immediately reroute from live GPS!
+        if (!lastRouteOriginRef.current || routeInfo?.fromCenter) {
+          setRerouteTick((n) => n + 1);
+        }
+      },
+      () => {
+        // User denied GPS or unavailable — gracefully keep city-center route preview
+      },
+      { enableHighAccuracy: true, maximumAge: 2500, timeout: 10000 }
+    );
+
+    return () => {
+      navigator.geolocation.clearWatch(watchId);
+    };
+  }, [isNavMode, routeInfo?.fromCenter]);
+
+  // Auto-advance Turn-by-Turn step & camera follow as live GPS moves
+  const lastSpokenStepRef = useRef<string>('');
+  useEffect(() => {
+    if (!isNavMode || !liveGps || !routeInfo?.steps?.length) return;
+
+    // Advance step if within 25m of upcoming maneuver
+    const steps = routeInfo.steps;
+    let nextIdx = activeStepIdx;
+    for (let i = activeStepIdx; i < steps.length; i++) {
+      const [lng, lat] = steps[i].location;
+      const dMeters = haversineKm(liveGps.lat, liveGps.lng, lat, lng) * 1000;
+      if (dMeters < 24 && i + 1 < steps.length) {
+        nextIdx = i + 1;
+      }
+    }
+    if (nextIdx !== activeStepIdx) {
+      setActiveStepIdx(nextIdx);
+    }
+
+    // 3D Follow Camera when active
+    if (followCamera && mapRef.current) {
+      mapRef.current.easeTo({
+        center: [liveGps.lng, liveGps.lat],
+        zoom: routeMode === 'foot' ? 17.2 : 16.4,
+        pitch: 52,
+        bearing: liveGps.heading != null ? liveGps.heading : mapRef.current.getBearing(),
+        duration: 600,
+      });
+    }
+  }, [isNavMode, liveGps, routeInfo?.steps, activeStepIdx, followCamera, routeMode]);
+
+  // Warm up browser speechSynthesis voice list asynchronously (Chrome/Edge load voices after first call)
+  const [voicesReadyTick, setVoicesReadyTick] = useState(0);
+  useEffect(() => {
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+    const synth = window.speechSynthesis;
+    const onVoicesChanged = () => setVoicesReadyTick((n) => n + 1);
+    synth.getVoices();
+    synth.addEventListener?.('voiceschanged', onVoicesChanged);
+    return () => synth.removeEventListener?.('voiceschanged', onVoicesChanged);
+  }, []);
+
+  // Persist nav volume & haptics preferences
+  useEffect(() => {
+    try {
+      localStorage.setItem('clubify_nav_volume', String(navVolume));
+    } catch {
+      // ignore storage errors
+    }
+  }, [navVolume]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('clubify_nav_haptics', hapticsEnabled ? '1' : '0');
+    } catch {
+      // ignore storage errors
+    }
+  }, [hapticsEnabled]);
+
+  const triggerNavVibration = useCallback(
+    (isArrival = false) => {
+      if (!hapticsEnabled) return;
+      if (isArrival) {
+        hapticNotification('success');
+        if (typeof navigator !== 'undefined' && 'vibrate' in navigator) {
+          navigator.vibrate([120, 70, 180]);
+        }
+      } else {
+        hapticTap('medium');
+        if (typeof navigator !== 'undefined' && 'vibrate' in navigator) {
+          navigator.vibrate([80, 45, 80]);
+        }
+      }
+    },
+    [hapticsEnabled]
+  );
+
+  // Trigger haptic pulse on step advance during live navigation
+  const lastVibratedStepRef = useRef<string>('');
+  useEffect(() => {
+    if (!isNavMode || !routeInfo?.steps?.[activeStepIdx]) return;
+    const step = routeInfo.steps[activeStepIdx];
+    const key = `${activeVenueSlug}-${routeMode}-${activeStepIdx}`;
+    if (lastVibratedStepRef.current === key) return;
+    lastVibratedStepRef.current = key;
+    if (activeStepIdx > 0 || step.type === 'arrive') {
+      triggerNavVibration(step.type === 'arrive');
+    }
+  }, [isNavMode, routeInfo?.steps, activeStepIdx, activeVenueSlug, routeMode, triggerNavVibration]);
+
+  // Optional Voice Guidance via Web Speech API using highest-rated Neural/Natural voice
+  useEffect(() => {
+    if (!voiceEnabled || navVolume <= 0 || !isNavMode || !routeInfo?.steps?.[activeStepIdx]) return;
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+    const step = routeInfo.steps[activeStepIdx];
+    const key = `${activeVenueSlug}-${routeMode}-${activeStepIdx}`;
+    if (lastSpokenStepRef.current === key) return;
+    lastSpokenStepRef.current = key;
+
+    const text = buildSpokenInstruction(step, language, tp);
+    const utter = new SpeechSynthesisUtterance(text);
+    const bestVoice = pickBestVoice(language);
+    if (bestVoice) {
+      utter.voice = bestVoice;
+      utter.lang = bestVoice.lang;
+    } else {
+      utter.lang = SPEECH_LANG[language] || 'de-DE';
+    }
+    utter.volume = Math.max(0, Math.min(1, navVolume));
+    utter.rate = 0.98;
+    utter.pitch = 1.0;
+    window.speechSynthesis.cancel();
+    window.speechSynthesis.speak(utter);
+  }, [
+    voiceEnabled,
+    navVolume,
+    isNavMode,
+    routeInfo?.steps,
+    activeStepIdx,
+    activeVenueSlug,
+    routeMode,
+    language,
+    tp,
+    voicesReadyTick,
+  ]);
 
   // Build GeoJSON FeatureCollection for GPU clustering & collision-free labels
   const geojson = useMemo(() => {
@@ -217,8 +629,8 @@ export function UnifiedCityMap({
         },
         paint: {
           'line-color': '#8b5cf6',
-          'line-width': 12,
-          'line-opacity': 0.28,
+          'line-width': 13,
+          'line-opacity': 0.3,
           'line-blur': 4,
         },
       });
@@ -233,8 +645,8 @@ export function UnifiedCityMap({
         },
         paint: {
           'line-color': '#a78bfa',
-          'line-width': 4,
-          'line-opacity': 0.95,
+          'line-width': 4.5,
+          'line-opacity': 0.96,
         },
       });
 
@@ -246,7 +658,6 @@ export function UnifiedCityMap({
         clusterRadius: 48,
       });
 
-      // Cluster outer glow halo
       map.addLayer({
         id: 'cluster-halo',
         type: 'circle',
@@ -259,7 +670,6 @@ export function UnifiedCityMap({
         },
       });
 
-      // Cluster crisp violet core
       map.addLayer({
         id: 'clusters',
         type: 'circle',
@@ -273,7 +683,6 @@ export function UnifiedCityMap({
         },
       });
 
-      // Cluster count number
       map.addLayer({
         id: 'cluster-count',
         type: 'symbol',
@@ -289,7 +698,6 @@ export function UnifiedCityMap({
         },
       });
 
-      // Unclustered individual venue/event pins (crisp crowd-status dot with dark/light ring)
       map.addLayer({
         id: 'unclustered-point',
         type: 'circle',
@@ -308,7 +716,6 @@ export function UnifiedCityMap({
         },
       });
 
-      // Collision-free GPU text labels (MapLibre automatically hides overlapping labels!)
       map.addLayer({
         id: 'unclustered-label',
         type: 'symbol',
@@ -338,7 +745,6 @@ export function UnifiedCityMap({
         },
       });
 
-      // Click cluster -> smooth zoom expansion
       map.on('click', 'clusters', (e) => {
         setHoveredPin(null);
         const feat = e.features?.[0];
@@ -352,7 +758,6 @@ export function UnifiedCityMap({
         });
       });
 
-      // Click unclustered pin or label -> open venue or event!
       const handlePointClick = (e: maplibregl.MapLayerMouseEvent) => {
         setHoveredPin(null);
         const feat = e.features?.[0];
@@ -370,7 +775,6 @@ export function UnifiedCityMap({
       map.on('click', 'unclustered-point', handlePointClick);
       map.on('click', 'unclustered-label', handlePointClick);
 
-      // Desktop Hover Preview Card on unclustered pins & labels
       const handleHoverMove = (e: maplibregl.MapLayerMouseEvent) => {
         if (window.matchMedia && !window.matchMedia('(hover: hover)').matches) return;
         const feat = e.features?.[0];
@@ -378,14 +782,10 @@ export function UnifiedCityMap({
         const { kind, slug, id } = feat.properties as { kind: string; slug: string; id: number };
         if (kind === 'event') {
           const ev = eventsByIdRef.current.get(Number(id));
-          if (ev) {
-            setHoveredPin({ event: ev, x: e.point.x, y: e.point.y });
-          }
+          if (ev) setHoveredPin({ event: ev, x: e.point.x, y: e.point.y });
         } else if (slug) {
           const v = venuesBySlugRef.current.get(slug);
-          if (v) {
-            setHoveredPin({ venue: v, x: e.point.x, y: e.point.y });
-          }
+          if (v) setHoveredPin({ venue: v, x: e.point.x, y: e.point.y });
         }
       };
 
@@ -411,6 +811,7 @@ export function UnifiedCityMap({
         map.getCanvas().style.cursor = '';
       });
       map.on('movestart', () => setHoveredPin(null));
+      map.on('dragstart', () => setFollowCamera(false));
     });
 
     const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(() => map.resize()) : null;
@@ -436,9 +837,7 @@ export function UnifiedCityMap({
     const map = mapRef.current;
     if (!map || !mapLoadedRef.current || compact) return;
     const src = map.getSource(SOURCE_ID) as maplibregl.GeoJSONSource | undefined;
-    if (src) {
-      src.setData(geojson);
-    }
+    if (src) src.setData(geojson);
   }, [geojson, compact]);
 
   // 3. Pulsing User GPS Location Marker ("Du bist hier")
@@ -449,22 +848,22 @@ export function UnifiedCityMap({
     userMarkerRef.current?.remove();
     userMarkerRef.current = null;
 
-    if (userCoords?.isGps) {
+    if (effectiveGps) {
       const wrap = document.createElement('div');
       wrap.className = 'relative flex items-center justify-center pointer-events-none z-20';
       const ping = document.createElement('span');
-      ping.className = 'absolute w-9 h-9 rounded-full bg-sky-400/35 animate-ping';
+      ping.className = 'absolute w-10 h-10 rounded-full bg-sky-400/35 animate-ping';
       const ring = document.createElement('span');
-      ring.className = 'absolute w-6 h-6 rounded-full bg-sky-400/20';
+      ring.className = 'absolute w-6 h-6 rounded-full bg-sky-400/25';
       const dot = document.createElement('span');
       dot.className =
-        'relative w-3.5 h-3.5 rounded-full bg-sky-400 border-2 border-white shadow-lg shadow-sky-500/60';
+        'relative w-4 h-4 rounded-full bg-sky-400 border-2 border-white shadow-lg shadow-sky-500/70';
       wrap.appendChild(ping);
       wrap.appendChild(ring);
       wrap.appendChild(dot);
 
       userMarkerRef.current = new maplibregl.Marker({ element: wrap, anchor: 'center' })
-        .setLngLat([userCoords.lng, userCoords.lat])
+        .setLngLat([effectiveGps.lng, effectiveGps.lat])
         .addTo(map);
 
       if (pendingFlyToUserRef.current) {
@@ -472,17 +871,17 @@ export function UnifiedCityMap({
         const canvasWidth = containerRef.current?.clientWidth || window.innerWidth;
         const clampedLeft = Math.min(leftInsetPx, Math.max(0, Math.floor(canvasWidth * 0.68)));
         map.flyTo({
-          center: [userCoords.lng, userCoords.lat],
-          zoom: 14.2,
+          center: [effectiveGps.lng, effectiveGps.lat],
+          zoom: 14.8,
           padding: { top: 48, bottom: 48, left: clampedLeft + 28, right: 32 },
           duration: 750,
           essential: true,
         });
       }
     }
-  }, [userCoords, compact, leftInsetPx, mapReadyTick]);
+  }, [effectiveGps, compact, leftInsetPx, mapReadyTick]);
 
-  // 4. In-App Live Route (Real FOSSGIS OSRM Pedestrian & Car Profiles + Start Pin)
+  // 4. In-App Live Route (Real FOSSGIS OSRM Pedestrian & Car Profiles + Turn-by-Turn Steps)
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !mapLoadedRef.current || compact) return;
@@ -494,10 +893,11 @@ export function UnifiedCityMap({
     if (!routeMode || !activeVenue || activeVenue.lat == null || activeVenue.lng == null) {
       src?.setData(EMPTY_FC);
       setRouteInfo(null);
+      setActiveStepIdx(0);
+      lastRouteOriginRef.current = null;
       return;
     }
 
-    // Style walking routes with subtle dashes (like Apple/Google Maps), driving as solid line
     if (map.getLayer('route-line')) {
       map.setPaintProperty(
         'route-line',
@@ -506,22 +906,21 @@ export function UnifiedCityMap({
       );
     }
 
-    // Use real GPS if active and within 120km of the venue; otherwise route from the venue's city center
     const cityCenter = CITY_COORDS[activeVenue.city] || fallbackCoords;
     const useGps =
-      Boolean(userCoords?.isGps) &&
-      haversineKm(userCoords!.lat, userCoords!.lng, activeVenue.lat, activeVenue.lng) <= 120;
+      Boolean(effectiveGps) &&
+      haversineKm(effectiveGps!.lat, effectiveGps!.lng, activeVenue.lat, activeVenue.lng) <= 120;
 
-    let startLat = useGps ? userCoords!.lat : cityCenter.lat;
-    let startLng = useGps ? userCoords!.lng : cityCenter.lng;
+    let startLat = useGps ? effectiveGps!.lat : cityCenter.lat;
+    let startLng = useGps ? effectiveGps!.lng : cityCenter.lng;
 
-    // Avoid zero-length route if venue sits right on city center coordinates
-    if (haversineKm(startLat, startLng, activeVenue.lat, activeVenue.lng) < 0.08) {
+    if (haversineKm(startLat, startLng, activeVenue.lat, activeVenue.lng) < 0.06) {
       startLat += 0.004;
       startLng -= 0.005;
     }
 
-    // Place a crisp Start-Point marker so the route never starts in empty space
+    lastRouteOriginRef.current = { lat: startLat, lng: startLng };
+
     if (!useGps) {
       const startEl = document.createElement('div');
       startEl.className = 'flex flex-col items-center pointer-events-none z-20';
@@ -546,25 +945,29 @@ export function UnifiedCityMap({
       distanceKm: prev?.distanceKm ?? 0,
       loading: true,
       fromCenter: !useGps,
+      steps: prev?.steps ?? [],
     }));
+    setActiveStepIdx(0);
 
     const fitRouteBounds = (coords: Array<[number, number]>) => {
+      const isMobile = window.innerWidth < 1024;
       const canvasWidth = containerRef.current?.clientWidth || window.innerWidth;
-      const clampedLeft = Math.min(leftInsetPx, Math.max(0, Math.floor(canvasWidth * 0.68)));
+      const clampedLeft = isMobile ? 0 : Math.min(leftInsetPx, Math.max(0, Math.floor(canvasWidth * 0.68)));
       const bounds = new maplibregl.LngLatBounds();
       for (const c of coords) bounds.extend(c);
       map.fitBounds(bounds, {
-        padding: { top: 64, bottom: 96, left: clampedLeft + 44, right: 64 },
-        maxZoom: 15.2,
+        padding: isMobile
+          ? { top: 130, bottom: 165, left: 40, right: 48 }
+          : { top: 110, bottom: 110, left: clampedLeft + 44, right: 64 },
+        maxZoom: 16.2,
         duration: 650,
       });
     };
 
-    // FOSSGIS OSRM hosts dedicated real pedestrian (sidewalks/parks/footpaths) & car routing engines!
     const url =
       routeMode === 'foot'
-        ? `https://routing.openstreetmap.de/routed-foot/route/v1/foot/${startLng},${startLat};${activeVenue.lng},${activeVenue.lat}?overview=full&geometries=geojson`
-        : `https://routing.openstreetmap.de/routed-car/route/v1/driving/${startLng},${startLat};${activeVenue.lng},${activeVenue.lat}?overview=full&geometries=geojson`;
+        ? `https://routing.openstreetmap.de/routed-foot/route/v1/foot/${startLng},${startLat};${activeVenue.lng},${activeVenue.lat}?overview=full&geometries=geojson&steps=true`
+        : `https://routing.openstreetmap.de/routed-car/route/v1/driving/${startLng},${startLat};${activeVenue.lng},${activeVenue.lat}?overview=full&geometries=geojson&steps=true`;
 
     fetch(url, { signal: controller.signal })
       .then((r) => (r.ok ? r.json() : Promise.reject(new Error('OSRM failed'))))
@@ -582,6 +985,23 @@ export function UnifiedCityMap({
           ],
         };
         src?.setData(feature);
+
+        const rawSteps: any[] = route.legs?.[0]?.steps || [];
+        const parsedSteps: NavStep[] = rawSteps
+          .filter((s: any) => s.maneuver?.type === 'arrive' || (s.distance ?? 0) >= 8)
+          .map((s: any, idx: number) => ({
+            id: idx,
+            type: s.maneuver?.type || 'turn',
+            modifier: s.maneuver?.modifier || 'straight',
+            street: (s.name || '').trim(),
+            distanceM: Math.round(s.distance || 0),
+            durationS: Math.round(s.duration || 0),
+            location: (s.maneuver?.location || [activeVenue.lng!, activeVenue.lat!]) as [
+              number,
+              number,
+            ],
+          }));
+
         const distKm = Math.max(0.1, Math.round((route.distance / 1000) * 10) / 10);
         const durMin = Math.max(1, Math.round(route.duration / 60));
 
@@ -590,8 +1010,11 @@ export function UnifiedCityMap({
           distanceKm: distKm,
           loading: false,
           fromCenter: !useGps,
+          steps: parsedSteps,
         });
-        fitRouteBounds(route.geometry.coordinates);
+        if (!followCamera) {
+          fitRouteBounds(route.geometry.coordinates);
+        }
       })
       .catch(() => {
         if (controller.signal.aborted && !mapRef.current) return;
@@ -619,6 +1042,17 @@ export function UnifiedCityMap({
           distanceKm: distKm,
           loading: false,
           fromCenter: !useGps,
+          steps: [
+            {
+              id: 0,
+              type: 'depart',
+              modifier: 'straight',
+              street: activeVenue.name,
+              distanceM: Math.round(distKm * 1000),
+              durationS: Math.round((distKm / speedKmh) * 3600),
+              location: [activeVenue.lng!, activeVenue.lat!],
+            },
+          ],
         });
         fitRouteBounds(straightCoords);
       })
@@ -630,7 +1064,8 @@ export function UnifiedCityMap({
       window.clearTimeout(timeoutId);
       controller.abort();
     };
-  }, [routeMode, activeVenue, userCoords, compact, leftInsetPx, fallbackCoords, mapReadyTick]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [routeMode, activeVenue, compact, leftInsetPx, fallbackCoords, mapReadyTick, rerouteTick]);
 
   // 5. Active venue pulsing beacon marker (always crisp on top!)
   useEffect(() => {
@@ -678,7 +1113,7 @@ export function UnifiedCityMap({
   // 6. Smoothly center camera in the exact VISIBLE map region (never hidden under Cards or Sheet!)
   useEffect(() => {
     const map = mapRef.current;
-    if (!map || !mapLoadedRef.current) return;
+    if (!map || !mapLoadedRef.current || routeMode) return;
 
     const canvasWidth = containerRef.current?.clientWidth || window.innerWidth;
     const clampedLeft = compact ? 16 : Math.min(leftInsetPx, Math.max(0, Math.floor(canvasWidth * 0.68)));
@@ -745,21 +1180,32 @@ export function UnifiedCityMap({
         essential: true,
       });
     }
-  }, [activeVenue, cityLabel, geojson, isEventsMode, compact, leftInsetPx, mapReadyTick]);
+  }, [activeVenue, cityLabel, geojson, isEventsMode, compact, leftInsetPx, mapReadyTick, routeMode]);
 
-  // Floating map control handlers
   const handleLocateMe = () => {
     const map = mapRef.current;
-    if (userCoords?.isGps && map) {
-      const canvasWidth = containerRef.current?.clientWidth || window.innerWidth;
-      const clampedLeft = Math.min(leftInsetPx, Math.max(0, Math.floor(canvasWidth * 0.68)));
-      map.flyTo({
-        center: [userCoords.lng, userCoords.lat],
-        zoom: 14.2,
-        padding: { top: 48, bottom: 48, left: clampedLeft + 28, right: 32 },
-        duration: 700,
-        essential: true,
-      });
+    if (effectiveGps && map) {
+      if (isNavMode) {
+        setFollowCamera(true);
+        setIs3D(true);
+        map.easeTo({
+          center: [effectiveGps.lng, effectiveGps.lat],
+          zoom: routeMode === 'foot' ? 17.2 : 16.4,
+          pitch: 52,
+          bearing: effectiveGps.heading ?? 0,
+          duration: 650,
+        });
+      } else {
+        const canvasWidth = containerRef.current?.clientWidth || window.innerWidth;
+        const clampedLeft = Math.min(leftInsetPx, Math.max(0, Math.floor(canvasWidth * 0.68)));
+        map.flyTo({
+          center: [effectiveGps.lng, effectiveGps.lat],
+          zoom: 14.8,
+          padding: { top: 48, bottom: 48, left: clampedLeft + 28, right: 32 },
+          duration: 700,
+          essential: true,
+        });
+      }
     } else {
       pendingFlyToUserRef.current = true;
       detectNearMe();
@@ -778,9 +1224,41 @@ export function UnifiedCityMap({
     });
   };
 
+  const handleExitNavigation = () => {
+    setRouteMode(null);
+    setFollowCamera(false);
+    setStepsExpanded(false);
+    setVoiceEnabled(false);
+    setAudioMenuOpen(false);
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      window.speechSynthesis.cancel();
+    }
+    if (mapRef.current && is3D) {
+      setIs3D(false);
+      mapRef.current.easeTo({ pitch: 0, bearing: 0, duration: 400 });
+    }
+    onClearRoute?.();
+  };
+
   const pointCount = isEventsMode ? events.length : venues.length;
 
-  // Clamp hover tooltip inside map container bounds
+  const activeVenueTransitUrl = useMemo(() => {
+    if (!activeVenue) return '#';
+    const query = encodeURIComponent(
+      [activeVenue.name, activeVenue.address, activeVenue.city].filter(Boolean).join(', ')
+    );
+    return `https://www.google.com/maps/dir/?api=1&destination=${query}&travelmode=transit`;
+  }, [activeVenue]);
+
+  const arrivalTimeLabel = useMemo(() => {
+    if (!routeInfo || routeInfo.loading) return '';
+    const eta = new Date(Date.now() + routeInfo.durationMin * 60_000);
+    return eta.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  }, [routeInfo]);
+
+  const currentStep = routeInfo?.steps?.[activeStepIdx] || null;
+  const nextStep = routeInfo?.steps?.[activeStepIdx + 1] || null;
+
   const tooltipStyle = useMemo(() => {
     if (!hoveredPin || !containerRef.current) return null;
     const w = containerRef.current.clientWidth;
@@ -795,30 +1273,159 @@ export function UnifiedCityMap({
   }, [hoveredPin]);
 
   return (
-    <div className="relative w-full h-full bg-[#07070D]">
+    <div
+      className={
+        isNavMode
+          ? 'fixed inset-0 z-[75] lg:relative lg:inset-auto lg:z-auto w-full h-full bg-[#07070D]'
+          : 'relative w-full h-full bg-[#07070D]'
+      }
+    >
       <div ref={containerRef} className="w-full h-full" />
 
       {!compact && (
         <>
-          {/* Top-Left Live Count Pill (Shifts cleanly right of any open Detail Sheet!) */}
+          {/* Top-Left Live Count Pill (Hidden in Mobile Navigation Mode so Turn-by-Turn banner gets full width!) */}
           <div
             style={{ left: `${leftInsetPx + 14}px` }}
-            className="absolute top-3.5 z-10 px-3 py-1.5 rounded-full bg-zinc-950/85 backdrop-blur-xl border border-white/12 text-xs text-zinc-200 inline-flex items-center gap-1.5 shadow-xl pointer-events-none transition-[left] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)]"
+            className={`${
+              isNavMode ? 'hidden lg:inline-flex' : 'inline-flex'
+            } absolute top-3.5 z-10 px-3 py-1.5 rounded-full bg-zinc-950/85 backdrop-blur-xl border border-white/12 text-xs text-zinc-200 items-center gap-1.5 shadow-xl pointer-events-none transition-[left] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)]`}
           >
             <MapPin className="w-3.5 h-3.5 text-violet-400" />
             <span className="font-semibold text-white">{cityLabel || t.homeExp.hero.cityAll}</span>
             <span className="text-zinc-400">· {pointCount}</span>
           </div>
 
+          {/* ═══════════════════════════════════════════════════════════════════
+              TURN-BY-TURN LIVE NAVIGATION BANNER (Top Full-Width on Mobile, Centered on Desktop)
+             ═══════════════════════════════════════════════════════════════════ */}
+          {isNavMode && (
+            <div
+              style={
+                leftInsetPx > 0 && typeof window !== 'undefined' && window.innerWidth >= 1024
+                  ? { left: `${leftInsetPx + 16}px` }
+                  : undefined
+              }
+              className="absolute top-[max(0.75rem,var(--safe-top))] inset-x-3 lg:inset-x-auto lg:right-16 lg:w-[400px] z-30 flex flex-col gap-1.5"
+            >
+              <button
+                type="button"
+                onClick={() => setStepsExpanded((v) => !v)}
+                className="w-full text-left rounded-2xl bg-zinc-950/95 backdrop-blur-2xl border border-violet-500/35 p-3 shadow-2xl shadow-black/75 flex items-center gap-3 cursor-pointer"
+              >
+                <div className="w-12 h-12 rounded-xl bg-violet-600 text-white flex items-center justify-center shrink-0 shadow-lg shadow-violet-600/40">
+                  {routeInfo?.loading ? (
+                    <Loader2 className="w-6 h-6 animate-spin" />
+                  ) : currentStep ? (
+                    <ManeuverIcon
+                      type={currentStep.type}
+                      modifier={currentStep.modifier}
+                      className="w-6 h-6"
+                    />
+                  ) : (
+                    <Navigation className="w-6 h-6" />
+                  )}
+                </div>
+
+                <div className="min-w-0 flex-1">
+                  {routeInfo?.loading ? (
+                    <div className="text-sm font-semibold text-zinc-200">
+                      {tp('Route wird berechnet...')}
+                    </div>
+                  ) : currentStep ? (
+                    <>
+                      <div className="flex items-baseline gap-2">
+                        {currentStep.type !== 'arrive' && currentStep.distanceM > 0 && (
+                          <span className="text-lg font-extrabold text-white tracking-tight">
+                            {formatMeters(currentStep.distanceM)}
+                          </span>
+                        )}
+                        {effectiveGps && (
+                          <span className="text-[10px] font-semibold uppercase tracking-wider px-1.5 py-0.5 rounded-md bg-sky-500/15 text-sky-300 border border-sky-400/25">
+                            GPS
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-xs sm:text-sm font-semibold text-zinc-100 leading-snug truncate">
+                        {getManeuverLabel(currentStep, tp)}
+                      </div>
+                      {nextStep && (
+                        <div className="mt-0.5 text-[11px] text-zinc-400 truncate">
+                          {tp('Danach')}: {getManeuverLabel(nextStep, tp)}
+                        </div>
+                      )}
+                    </>
+                  ) : null}
+                </div>
+
+                {routeInfo && routeInfo.steps.length > 1 && (
+                  <div className="w-7 h-7 rounded-lg bg-white/5 flex items-center justify-center text-zinc-400 shrink-0">
+                    {stepsExpanded ? (
+                      <ChevronUp className="w-4 h-4" />
+                    ) : (
+                      <ChevronDown className="w-4 h-4" />
+                    )}
+                  </div>
+                )}
+              </button>
+
+              {/* Expandable Full Step-by-Step List */}
+              {stepsExpanded && routeInfo && routeInfo.steps.length > 0 && (
+                <div className="max-h-60 overflow-y-auto rounded-2xl bg-zinc-950/95 backdrop-blur-2xl border border-white/12 divide-y divide-white/[0.06] shadow-2xl">
+                  {routeInfo.steps.map((st, idx) => (
+                    <button
+                      key={st.id}
+                      type="button"
+                      onClick={() => {
+                        setActiveStepIdx(idx);
+                        setFollowCamera(false);
+                        mapRef.current?.easeTo({
+                          center: st.location,
+                          zoom: 16.8,
+                          duration: 450,
+                        });
+                      }}
+                      className={`w-full px-3.5 py-2.5 flex items-center gap-3 text-left transition-colors cursor-pointer ${
+                        idx === activeStepIdx
+                          ? 'bg-violet-600/20 text-white'
+                          : 'text-zinc-300 hover:bg-white/[0.05]'
+                      }`}
+                    >
+                      <ManeuverIcon
+                        type={st.type}
+                        modifier={st.modifier}
+                        className={`w-4 h-4 shrink-0 ${
+                          idx === activeStepIdx ? 'text-violet-400' : 'text-zinc-400'
+                        }`}
+                      />
+                      <span className="text-xs font-medium flex-1 truncate">
+                        {getManeuverLabel(st, tp)}
+                      </span>
+                      {st.distanceM > 0 && (
+                        <span className="text-[11px] font-semibold text-zinc-400 shrink-0">
+                          {formatMeters(st.distanceM)}
+                        </span>
+                      )}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
           {/* Right-Side Floating Map Controls (GPS, Zoom +/−, 3D Tilt) */}
-          <div className="absolute right-3.5 top-16 z-10 flex flex-col gap-1.5">
+          <div
+            className={`absolute right-3.5 z-10 flex flex-col gap-1.5 ${
+              isNavMode ? 'top-28 lg:top-16' : 'top-16'
+            }`}
+          >
             <button
               type="button"
               onClick={handleLocateMe}
               title={tp('Mein Standort')}
               aria-label={tp('Mein Standort')}
               className={`w-9 h-9 rounded-xl backdrop-blur-xl border flex items-center justify-center shadow-xl transition-all cursor-pointer ${
-                userCoords?.isGps
+                effectiveGps
                   ? 'bg-sky-500/20 border-sky-400/40 text-sky-300 hover:bg-sky-500/30'
                   : 'bg-zinc-950/85 border-white/12 text-zinc-200 hover:text-white hover:border-white/25'
               }`}
@@ -864,8 +1471,8 @@ export function UnifiedCityMap({
             </button>
           </div>
 
-          {/* Bottom-Left Subtle Crowd Status Legend (Desktop/Tablet) */}
-          {!isEventsMode && (
+          {/* Bottom-Left Subtle Crowd Status Legend (Desktop/Tablet, hidden in Nav Mode) */}
+          {!isEventsMode && !isNavMode && (
             <div
               style={{ left: `${leftInsetPx + 14}px` }}
               className="hidden sm:inline-flex absolute bottom-4 z-10 items-center gap-3 px-3 py-1.5 rounded-full bg-zinc-950/80 backdrop-blur-xl border border-white/10 text-[11px] text-zinc-300 shadow-xl pointer-events-none transition-[left] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)]"
@@ -961,75 +1568,226 @@ export function UnifiedCityMap({
             </div>
           )}
 
-          {/* Bottom-Right In-App Live Route Controls (Walk / Drive / Public Transit) */}
+          {/* ═══════════════════════════════════════════════════════════════════
+              BOTTOM NAVIGATION DOCK (Fullscreen Native Bar on Mobile, Compact on Desktop)
+             ═══════════════════════════════════════════════════════════════════ */}
           {activeVenue?.lat != null && activeVenue?.lng != null && (
-            <div className="absolute bottom-4 right-3.5 z-20 flex flex-col items-end gap-2">
-              {routeMode ? (
-                <div className="rounded-2xl bg-zinc-950/92 backdrop-blur-xl border border-white/15 p-2 shadow-2xl shadow-black/60 flex flex-col gap-2 max-w-[calc(100vw-2rem)]">
-                  <div className="flex items-center gap-1">
+            <>
+              {isNavMode ? (
+                <div className="absolute inset-x-3 bottom-[max(0.75rem,var(--safe-bottom))] lg:inset-x-auto lg:right-4 lg:bottom-4 lg:w-[400px] z-30 flex flex-col gap-2">
+                  {/* Recenter Pill if user dragged away during live GPS follow */}
+                  {effectiveGps && !followCamera && (
                     <button
                       type="button"
-                      onClick={() => setRouteMode('foot')}
-                      className={`px-2.5 py-1.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
-                        routeMode === 'foot'
-                          ? 'bg-violet-600 text-white shadow-lg shadow-violet-600/30'
-                          : 'text-zinc-300 hover:bg-white/10 hover:text-white'
-                      }`}
+                      onClick={handleLocateMe}
+                      className="self-start px-3 py-1.5 rounded-full bg-zinc-950/95 border border-sky-400/35 text-sky-300 text-xs font-semibold inline-flex items-center gap-1.5 shadow-xl cursor-pointer"
                     >
-                      <Footprints className="w-3.5 h-3.5" />
-                      {tp('Zu Fuß')}
+                      <LocateFixed className="w-3.5 h-3.5" />
+                      {tp('Zentrieren')}
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => setRouteMode('driving')}
-                      className={`px-2.5 py-1.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
-                        routeMode === 'driving'
-                          ? 'bg-violet-600 text-white shadow-lg shadow-violet-600/30'
-                          : 'text-zinc-300 hover:bg-white/10 hover:text-white'
-                      }`}
-                    >
-                      <Car className="w-3.5 h-3.5" />
-                      {tp('Auto')}
-                    </button>
-                    <a
-                      href={`https://www.google.com/maps/dir/?api=1&destination=${activeVenue.lat},${activeVenue.lng}&travelmode=transit`}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="px-2.5 py-1.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 text-zinc-300 hover:bg-white/10 hover:text-white transition-colors"
-                    >
-                      <TrainFront className="w-3.5 h-3.5 text-amber-400" />
-                      {tp('Öffis')}
-                    </a>
-                    <button
-                      type="button"
-                      onClick={() => setRouteMode(null)}
-                      aria-label={tp('Schließen')}
-                      className="ml-1 w-7 h-7 rounded-lg flex items-center justify-center text-zinc-400 hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
-                    >
-                      <X className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
+                  )}
 
-                  <div className="px-2 pb-0.5 flex items-center justify-between gap-3 text-xs">
-                    {routeInfo?.loading ? (
-                      <span className="inline-flex items-center gap-1.5 text-zinc-400">
-                        <Loader2 className="w-3.5 h-3.5 animate-spin text-violet-400" />
-                        {tp('Route wird berechnet...')}
-                      </span>
-                    ) : routeInfo ? (
-                      <div className="flex items-center gap-2 text-zinc-200">
-                        <span className="font-bold text-white">{routeInfo.durationMin} min</span>
-                        <span className="text-zinc-500">·</span>
-                        <span>{routeInfo.distanceKm.toFixed(1).replace('.', ',')} km</span>
-                        {routeInfo.fromCenter && (
-                          <span className="text-[11px] text-zinc-400">({tp('ab Zentrum')})</span>
-                        )}
+                  <div className="rounded-2xl bg-zinc-950/95 backdrop-blur-2xl border border-white/15 p-3 shadow-2xl shadow-black/80 flex flex-col gap-2.5">
+                    {/* Top Row: ETA, Distance & Exit Button */}
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="flex items-baseline gap-2">
+                          <span className="text-xl font-extrabold text-white tracking-tight">
+                            {routeInfo?.loading ? '…' : `${routeInfo?.durationMin ?? 0} min`}
+                          </span>
+                          {routeInfo && !routeInfo.loading && (
+                            <span className="text-xs font-medium text-zinc-400">
+                              {routeInfo.distanceKm.toFixed(1).replace('.', ',')} km
+                              {arrivalTimeLabel ? ` · ${tp('Ankunft')} ${arrivalTimeLabel}` : ''}
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-xs text-zinc-400 truncate">
+                          {activeVenue.name}
+                          {routeInfo?.fromCenter ? ` · ${tp('ab Zentrum')}` : ''}
+                        </div>
                       </div>
-                    ) : null}
+
+                      <button
+                        type="button"
+                        onClick={handleExitNavigation}
+                        className="px-3.5 py-2 rounded-xl bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/35 text-rose-300 text-xs font-bold inline-flex items-center gap-1.5 shrink-0 transition-colors cursor-pointer"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                        {tp('Beenden')}
+                      </button>
+                    </div>
+
+                    {/* Bottom Row: Mode Switcher + Voice Toggle */}
+                    <div className="flex items-center justify-between gap-1.5 pt-2 border-t border-white/10">
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => setRouteMode('foot')}
+                          className={`px-2.5 py-1.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
+                            routeMode === 'foot'
+                              ? 'bg-violet-600 text-white shadow-lg shadow-violet-600/30'
+                              : 'text-zinc-300 hover:bg-white/10 hover:text-white'
+                          }`}
+                        >
+                          <Footprints className="w-3.5 h-3.5" />
+                          {tp('Zu Fuß')}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setRouteMode('driving')}
+                          className={`px-2.5 py-1.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
+                            routeMode === 'driving'
+                              ? 'bg-violet-600 text-white shadow-lg shadow-violet-600/30'
+                              : 'text-zinc-300 hover:bg-white/10 hover:text-white'
+                          }`}
+                        >
+                          <Car className="w-3.5 h-3.5" />
+                          {tp('Auto')}
+                        </button>
+                        <a
+                          href={activeVenueTransitUrl}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="px-2.5 py-1.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 text-zinc-300 hover:bg-white/10 hover:text-white transition-colors"
+                        >
+                          <TrainFront className="w-3.5 h-3.5 text-amber-400" />
+                          {tp('Öffis')}
+                        </a>
+                      </div>
+
+                      {/* Audio & Vibration Controls Popover */}
+                      <div className="relative flex items-center gap-1">
+                        {audioMenuOpen && (
+                          <div className="absolute bottom-11 right-0 w-64 rounded-2xl bg-zinc-950/98 backdrop-blur-2xl border border-white/15 p-3.5 shadow-2xl shadow-black/85 space-y-3 z-40">
+                            {/* Voice Toggle */}
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-xs font-semibold text-zinc-200 inline-flex items-center gap-1.5">
+                                {voiceEnabled && navVolume > 0 ? (
+                                  <Volume2 className="w-3.5 h-3.5 text-violet-400" />
+                                ) : (
+                                  <VolumeX className="w-3.5 h-3.5 text-zinc-500" />
+                                )}
+                                {tp('Sprachansagen')}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setVoiceEnabled((v) => {
+                                    const next = !v;
+                                    if (next) {
+                                      if (navVolume === 0) setNavVolume(0.8);
+                                      lastSpokenStepRef.current = '';
+                                    } else if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+                                      window.speechSynthesis.cancel();
+                                    }
+                                    return next;
+                                  });
+                                }}
+                                className={`w-10 h-5 rounded-full transition-colors p-0.5 cursor-pointer ${
+                                  voiceEnabled && navVolume > 0 ? 'bg-violet-600' : 'bg-white/15'
+                                }`}
+                              >
+                                <span
+                                  className={`block w-4 h-4 rounded-full bg-white shadow transition-transform ${
+                                    voiceEnabled && navVolume > 0 ? 'translate-x-5' : 'translate-x-0'
+                                  }`}
+                                />
+                              </button>
+                            </div>
+
+                            {/* Volume Slider */}
+                            <div className="space-y-1.5">
+                              <div className="flex items-center justify-between text-[11px] text-zinc-400">
+                                <span>{tp('Lautstärke')}</span>
+                                <span className="font-semibold text-zinc-200">
+                                  {Math.round((voiceEnabled ? navVolume : 0) * 100)} %
+                                </span>
+                              </div>
+                              <input
+                                type="range"
+                                min={0}
+                                max={100}
+                                step={1}
+                                value={Math.round((voiceEnabled ? navVolume : 0) * 100)}
+                                onChange={(e) => {
+                                  const nextVol = Number(e.target.value) / 100;
+                                  setNavVolume(nextVol);
+                                  if (nextVol > 0 && !voiceEnabled) {
+                                    setVoiceEnabled(true);
+                                    lastSpokenStepRef.current = '';
+                                  } else if (nextVol === 0) {
+                                    setVoiceEnabled(false);
+                                    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+                                      window.speechSynthesis.cancel();
+                                    }
+                                  }
+                                }}
+                                className="w-full h-1.5 rounded-lg appearance-none bg-white/15 accent-violet-500 cursor-pointer"
+                              />
+                            </div>
+
+                            {/* Vibrations Toggle */}
+                            <div className="pt-2 border-t border-white/10 flex items-center justify-between gap-2">
+                              <span className="text-xs font-semibold text-zinc-200 inline-flex items-center gap-1.5">
+                                <Vibrate
+                                  className={`w-3.5 h-3.5 ${
+                                    hapticsEnabled ? 'text-violet-400' : 'text-zinc-500'
+                                  }`}
+                                />
+                                {tp('Vibrationen')}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setHapticsEnabled((prev) => {
+                                    const next = !prev;
+                                    if (next) {
+                                      hapticTap('light');
+                                      if (typeof navigator !== 'undefined' && 'vibrate' in navigator) {
+                                        navigator.vibrate(45);
+                                      }
+                                    }
+                                    return next;
+                                  });
+                                }}
+                                className={`w-10 h-5 rounded-full transition-colors p-0.5 cursor-pointer ${
+                                  hapticsEnabled ? 'bg-violet-600' : 'bg-white/15'
+                                }`}
+                              >
+                                <span
+                                  className={`block w-4 h-4 rounded-full bg-white shadow transition-transform ${
+                                    hapticsEnabled ? 'translate-x-5' : 'translate-x-0'
+                                  }`}
+                                />
+                              </button>
+                            </div>
+                          </div>
+                        )}
+
+                        <button
+                          type="button"
+                          onClick={() => setAudioMenuOpen((v) => !v)}
+                          aria-label={tp('Sprachansagen')}
+                          className={`h-8 px-2.5 rounded-xl border flex items-center gap-1.5 text-xs font-semibold transition-colors cursor-pointer ${
+                            audioMenuOpen || (voiceEnabled && navVolume > 0)
+                              ? 'bg-violet-600/25 border-violet-400/40 text-violet-300'
+                              : 'bg-white/5 border-white/10 text-zinc-400 hover:text-white'
+                          }`}
+                        >
+                          {voiceEnabled && navVolume > 0 ? (
+                            <Volume2 className="w-4 h-4" />
+                          ) : (
+                            <VolumeX className="w-4 h-4" />
+                          )}
+                          {hapticsEnabled && <Vibrate className="w-3.5 h-3.5 opacity-80" />}
+                        </button>
+                      </div>
+                    </div>
                   </div>
                 </div>
               ) : (
-                <div className="flex items-center gap-1.5">
+                <div className="absolute bottom-[5.25rem] md:bottom-4 right-3.5 z-20 flex items-center gap-1.5">
                   <button
                     type="button"
                     onClick={() => setRouteMode('foot')}
@@ -1039,7 +1797,7 @@ export function UnifiedCityMap({
                     {tp('Route anzeigen')}
                   </button>
                   <a
-                    href={`https://www.google.com/maps/dir/?api=1&destination=${activeVenue.lat},${activeVenue.lng}&travelmode=transit`}
+                    href={activeVenueTransitUrl}
                     target="_blank"
                     rel="noreferrer"
                     title={tp('Öffis')}
@@ -1050,7 +1808,7 @@ export function UnifiedCityMap({
                   </a>
                 </div>
               )}
-            </div>
+            </>
           )}
         </>
       )}

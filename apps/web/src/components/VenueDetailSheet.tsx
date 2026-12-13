@@ -8,6 +8,7 @@ import {
   Clock,
   Wine,
   ExternalLink,
+  Navigation,
   Check,
   Users,
   Sparkles,
@@ -82,6 +83,7 @@ interface VenueDetailSheetProps {
   onClose?: () => void;
   showMobileInlineMap?: boolean;
   onOpenFullMap?: () => void;
+  onShowRoute?: () => void;
   className?: string;
 }
 
@@ -91,6 +93,7 @@ export function VenueDetailSheet({
   onClose,
   showMobileInlineMap = true,
   onOpenFullMap,
+  onShowRoute,
   className = '',
 }: VenueDetailSheetProps) {
   const navigate = useNavigate();
@@ -767,14 +770,28 @@ export function VenueDetailSheet({
                         {t.homeExp.discover.navMap}
                       </button>
                     )}
-                    <a
-                      href={`https://www.google.com/maps/search/?api=1&query=${venue.lat},${venue.lng}`}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="font-semibold text-zinc-500 hover:text-violet-400 inline-flex items-center gap-1"
-                    >
-                      Route <ExternalLink className="w-3 h-3" />
-                    </a>
+                    {onShowRoute ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          hapticTap('light');
+                          onShowRoute();
+                        }}
+                        className="font-semibold text-zinc-400 hover:text-violet-400 inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <Navigation className="w-3 h-3 text-violet-400" />
+                        {L('Route')}
+                      </button>
+                    ) : (
+                      <a
+                        href={`https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent([venue.name, venue.address, venue.city].filter(Boolean).join(', '))}`}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="font-semibold text-zinc-500 hover:text-violet-400 inline-flex items-center gap-1"
+                      >
+                        {L('Route')} <ExternalLink className="w-3 h-3" />
+                      </a>
+                    )}
                   </div>
                 </div>
                 <div className="h-36 rounded-2xl overflow-hidden border border-black/8 dark:border-white/[0.08]">
@@ -968,18 +985,32 @@ export function VenueDetailSheet({
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
-            {venue.lat && venue.lng && (
-              <a
-                href={`https://www.google.com/maps/search/?api=1&query=${venue.lat},${venue.lng}`}
-                target="_blank"
-                rel="noreferrer"
-                aria-label="Route"
-                className="h-10 px-3 rounded-xl bg-black/[0.05] dark:bg-white/[0.07] hover:bg-white/[0.14] text-xs font-semibold text-zinc-800 dark:text-zinc-200 inline-flex items-center gap-1 transition-colors"
-              >
-                <ExternalLink className="w-3.5 h-3.5 text-violet-400" />
-                <span className="hidden sm:inline">Route</span>
-              </a>
-            )}
+            {venue.lat && venue.lng &&
+              (onShowRoute ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    hapticTap('light');
+                    onShowRoute();
+                  }}
+                  aria-label={L('Route')}
+                  className="h-10 px-3 rounded-xl bg-black/[0.05] dark:bg-white/[0.07] hover:bg-violet-600/20 text-xs font-semibold text-zinc-800 dark:text-zinc-200 inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                >
+                  <Navigation className="w-3.5 h-3.5 text-violet-400" />
+                  <span>{L('Route')}</span>
+                </button>
+              ) : (
+                <a
+                  href={`https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent([venue.name, venue.address, venue.city].filter(Boolean).join(', '))}`}
+                  target="_blank"
+                  rel="noreferrer"
+                  aria-label={L('Route')}
+                  className="h-10 px-3 rounded-xl bg-black/[0.05] dark:bg-white/[0.07] hover:bg-white/[0.14] text-xs font-semibold text-zinc-800 dark:text-zinc-200 inline-flex items-center gap-1.5 transition-colors"
+                >
+                  <Navigation className="w-3.5 h-3.5 text-violet-400" />
+                  <span className="hidden sm:inline">{L('Route')}</span>
+                </a>
+              ))}
             {!hasLoadedFull || tables.length > 0 ? (
               <button
                 type="button"
