@@ -1985,8 +1985,27 @@ export function UnifiedCityMap({
       });
     };
 
-    const applyResolvedOptions = (options: RouteOption[]) => {
-      if (cancelled || options.length === 0) return;
+    const applyResolvedOptions = (rawOptions: RouteOption[]) => {
+      if (cancelled || rawOptions.length === 0) return;
+      const seen = new Set<string>();
+      const options: RouteOption[] = [];
+      for (const opt of rawOptions) {
+        const sig = opt.transitLegs
+          ? `t|${
+              opt.transitLegs
+                .filter((l) => l.mode !== 'WALK')
+                .map((l) => l.routeName)
+                .join('>') || `${opt.durationMin}|${opt.distanceKm.toFixed(1)}`
+            }`
+          : `r|${opt.durationMin}|${opt.distanceKm.toFixed(1)}|${opt.steps
+              .slice(0, 5)
+              .map((s) => s.street)
+              .join('>')}`;
+        if (seen.has(sig)) continue;
+        seen.add(sig);
+        options.push(opt);
+      }
+      if (!options.length) return;
       const idx = Math.min(selectedOptionIdx, options.length - 1);
       const chosen = options[idx] || options[0];
 

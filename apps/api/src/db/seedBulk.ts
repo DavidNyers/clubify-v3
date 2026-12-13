@@ -1,3 +1,4 @@
+import { eq } from 'drizzle-orm';
 import { calculateRevenueSplit } from '@clubify/shared';
 import { db } from './index.js';
 import {
@@ -17,6 +18,7 @@ import {
   users,
   venueApplications,
   venues,
+  venueStaff,
   venueSubscriptions,
   venueTables,
   venueZones,
@@ -173,28 +175,28 @@ const REVIEW_TEXTS = [
 function pickCityForVenue(name: string, fallbackIdx: number) {
   const n = name.toLowerCase();
   const find = (cityName: string) => CITIES.find((c) => c.name === cityName)!;
-  if (/wien|vienna|donaukanal|gürtel|karlsplatz|babenberger|schwarzenberg|vieipee|platzhirsch|grelle forelle|flex |sass |u4 |camera club|ponyhof|fluc |celeste|chaya fuera|kramladen|roxy |loos |roberto |hammond|truth & dare|miranda|tür 7|needle vinyl|dino’s|krypt |luster |aurora rooftop|josef |eberts |kanzlei |planter’s|kleinod|if dogs|matiki|lamee|neni am wasser|heuer am|mon ami/.test(n)) {
+  if (/wien|vienna|donaukanal|gürtel|karlsplatz|babenberger|schwarzenberg|vieipee|platzhirsch|grelle forelle|flex |sass |u4 |camera club|ponyhof|fluc |celeste|chaya fuera|kramladen|roxy |loos |roberto |hammond|truth & dare|miranda|tür 7|needle vinyl|dino’s|krypt |luster |aurora rooftop|josef |eberts |kanzlei |planter’s|kleinod|if dogs|matiki|lamee|neni am wasser|heuer am|mon ami|o - der klub|volksgarten|pratersauna|dorian gray|auslage|kantine club|fischhalle|25hours dachboden|das loft bar|motto am fluss|skyline cocktail|oben rooftop|fitzcarraldo|bar campari/.test(n)) {
     return find('Wien');
   }
-  if (/graz|p\.p\.c\.|dom im berg|kottulinsky|niesenberger|katze katze|ernst fuchs|rangoon|o’carolan|amouro|postgarage|monkeys|cohibar|kalte ente|churchill|baristas|area 5/.test(n)) {
+  if (/graz|p\.p\.c\.|dom im berg|kottulinsky|niesenberger|katze katze|ernst fuchs|rangoon|o’carolan|amouro|postgarage|monkeys|cohibar|kalte ente|churchill|baristas|area 5|kulturhaus bunker|club motion|orange club|salsa house|glockenspiel bar|alte post bar|schlossberg/.test(n)) {
     return find('Graz');
   }
-  if (/salzburg|half moon|rockhouse|mentors|burdock|mayday bar|darwins|alchimiste|take five|daimler|watzmann|segabar|stiegl|stein rooftop|pepe’s|szenario/.test(n)) {
+  if (/salzburg|half moon|rockhouse|mentors|burdock|mayday bar|darwins|alchimiste|take five|daimler|watzmann|segabar|stiegl|stein rooftop|pepe’s|szenario|soda lounge|republic club|city beats|bazar club|steinterrasse|die weisse|goldene kugel|brauhaus bar|haus der musik|mozart lounge/.test(n)) {
     return find('Salzburg');
   }
-  if (/linz|remembar|kapu |solaris|musikpark|frau dietrich|lennox|jägerstüberl|sky garden|bar am kai|cembrankeller|cheeese|posthof|sputnik|cubar|walker |glorious bastards|stadtliebe|chelsea pub|empire st/.test(n)) {
+  if (/linz|remembar|kapu |solaris|musikpark|frau dietrich|lennox|jägerstüberl|sky garden|bar am kai|cembrankeller|cheeese|posthof|sputnik|cubar|walker |glorious bastards|stadtliebe|chelsea|empire |donau club|cembran underground|stadtwerkstatt|tabakfabrik|ars electronica|sandwirt lounge|glorious bar/.test(n)) {
     return find('Linz');
   }
-  if (/innsbruck|tante emma|queens club|hofgarten|blue chip|kater noster|360°|liquid diary|fuchs & hase|stage 12|krahvogel|dachsbau|weekender|filou|p\.m\.k\.|tribaun|6020|galway|machete|zappa/.test(n)) {
+  if (/innsbruck|tante emma|queens club|hofgarten|blue chip|kater noster|360°|liquid diary|fuchs & hase|stage 12|krahvogel|dachsbau|weekender|filou|p\.m\.k\.|tribaun|6020|galway|machete|zappa|club cube|bogen 13|jimmys |innblick|cloud nine/.test(n)) {
     return find('Innsbruck');
   }
-  if (/klagenfurt|villach|wörthersee|bollwerk|stereo club|fritz club|gates bar|hafenstadt|magdas|velvet monkey|fabrik |kamasutra|nachtschicht|mausefalle|drop in|1516 |lakeside|augustin|freudenhaus|kult bar/.test(n)) {
+  if (/klagenfurt|villach|wörthersee|bollwerk|stereo club|fritz club|gates bar|hafenstadt|magdas|velvet|fabrik |kamasutra|nachtschicht|mausefalle|drop in|1516 |lakeside|augustin|freudenhaus|kult bar|seepark lounge|lendhafen/.test(n)) {
     return find('Klagenfurt');
   }
-  if (/münchen|089|p1 |blitz music|rote sonne|harry klein|bahnwärter|schumann’s|gabányi|pusser’s|ory bar|werksviertel|neuraum|drella|milchbar|sweet club|zephyr|circle bar|trisoux|flushing meadows|negroni/.test(n)) {
+  if (/münchen|089|p1 |blitz music|rote sonne|harry klein|bahnwärter|schumann|gabányi|pusser’s|ory bar|werksviertel|neuraum|drella|milchbar|sweet club|zephyr|circle bar|trisoux|flushing|negroni|havana club|muffatwerk|crux hip|blitz rooftop|substanz|boilerman|james june/.test(n)) {
     return find('München');
   }
-  if (/zürich|kaufleuten|hive |friedas|klaus underground|supermarket|old crow|widder bar|tales bar|bar münster|clouds bar|mascotte|plaza klub|jade club|exil |aura |kronenhalle|raygrodski|bar basso|dante bar|george bar/.test(n)) {
+  if (/zürich|kaufleuten|hive |friedas|klaus |supermarket|old crow|widder bar|tales|bar münster|clouds bar|mascotte|plaza klub|jade club|exil |aura |kronenhalle|raygrodski|bar basso|dante bar|george bar|härterei|rote fabrik|barfüsser|bellevue|sihlporte|rimini|frau gerolds|sphères|el lokal/.test(n)) {
     return find('Zürich');
   }
   return CITIES[fallbackIdx % CITIES.length];
@@ -769,5 +771,310 @@ export async function seedBulkData(ctx: {
       createdAt: new Date(now - idx * 2 * 3600_000).toISOString(),
     })),
     25
+  );
+
+  await ensureCatalogExpansion();
+}
+
+const EXPANSION_CLUBS = [
+  'O - der Klub', 'Volksgarten Pavillon', 'Pratersauna', 'Dorian Gray Wien', 'U4 Retro Club', 'Auslage Wien',
+  'Kantine Club Wien', 'Fischhalle Donaukanal', 'Kulturhaus Bunker', 'Three Monkeys Graz', 'Club Motion Tunnel', 'Bollwerk Graz',
+  'Orange Club Graz', 'Salsa House Graz', 'Soda Lounge Club', 'Republic Club Salzburg', 'City Beats Arena', 'Take Five Gold',
+  'Nachtschicht Salzburg', 'Bazar Club Salzburg', 'Empire Linz', 'Donau Club Linz', 'Cembran Underground', 'Stadtwerkstatt Club',
+  'A1 Musikpark Gold', 'Tabakfabrik Warehouse', 'Club Cube Innsbruck', 'Bogen 13 Techno', 'Tante Emma Loft', 'P.M.K. Live Vault',
+  'Jimmys Innsbruck', 'Hofgarten Terrace', 'Klagenfurt Docks', 'Wörthersee Beach Club', 'Fritz Club House', 'Fabrik Arena',
+  'Havana Club München', 'Muffatwerk Halle', 'Harry Klein Reborn', 'Crux Hip-Hop München', 'Blitz Rooftop München', 'Substanz Club',
+  'Härterei Club Zürich', 'Rote Fabrik Club', 'Barfüsser Club', 'Bellevue Zürich', 'Klaus Mainfloor', 'Sihlporte Underground',
+];
+
+const EXPANSION_BARS = [
+  '25hours Dachboden', 'Das Loft Bar Wien', 'Kleinod Prunkstück II', 'Motto am Fluss Bar', 'Skyline Cocktailbar Wien', 'Oben Rooftop Bar',
+  'Fitzcarraldo Speakeasy', 'Bar Campari Wien', 'Katze Katze Lounge', 'Glockenspiel Bar Graz', 'Area 5 Skybar', 'Churchill Lounge',
+  'Alte Post Bar', 'Schlossberg Cocktail', 'Steinterrasse Salzburg', 'Die Weisse Lounge', 'Goldene Kugel Bar', 'Brauhaus Bar Salzburg',
+  'Haus der Musik Bar', 'Mozart Lounge', 'Ars Electronica Skybar', 'Walker Cocktailbar', 'Stadtliebe Craftbar', 'Sandwirt Lounge',
+  'Chelsea Bar Linz', 'Glorious Bar Linz', '2600° Innblick Bar', 'Cloud Nine Innsbruck', 'Zappa Craft Bar', 'Hofgarten Lounge',
+  'Tribaun Hopfenbar', 'Stage 12 Sky Lounge', 'Seepark Lounge Wörthersee', 'Lendhafen Bar Klagenfurt', 'Velvet Bar', '1516 Pub & Bar',
+  'Boilerman Bar München', 'Schumann’s Bargarten', 'James June Rooftop', 'Flushing Bar München', 'Trisoux Cocktails', 'Negroni Club München',
+  'Tales Lounge Zürich', 'Rimini Flussbar Zürich', 'Frau Gerolds Garten Bar', 'Kronenhalle Mixology', 'Sphères Bar Zürich', 'El Lokal Zürich',
+];
+
+const EXPANSION_DJS = [
+  'Adam Beyer', 'Amelie Lens', 'Carl Cox', 'Nina Kraviz', 'Maceo Plex', 'ARTBAT',
+  'Hot Since 82', 'Patrick Mason', 'I Hate Models', 'Bicep Live', 'Deborah De Luca', 'Kevin de Vries',
+  'Miss Monique', 'Oliver Koletzki', 'Monolink', 'Dixon', 'Ame', 'HVOB',
+];
+
+const EXPANSION_EVENT_THEMES = [
+  'SECRET GARDEN RAVE', 'DARK MATTER TECHNO', 'AFTERHOURS COLLECTIVE', 'MIDNIGHT BOILER',
+  'ROOFTOP SUNDOWNER', 'PENTHOUSE GROOVES', 'SUBTERRANEAN BASS', 'GOLD RUSH VIP',
+  'DISCO INFERNO NIGHT', 'ALLIANCE MEMBERS NIGHT', 'COSMIC MELODIC', 'VINYL ONLY SESSION',
+];
+
+/**
+ * Idempotently appends +48 Clubs, +48 Bars, +80 Events & +24 Flash Deals across DACH
+ * on both fresh cold-start databases and existing local SQLite databases.
+ */
+export async function ensureCatalogExpansion() {
+  const marker = await db
+    .select({ id: venues.id })
+    .from(venues)
+    .where(eq(venues.slug, 'o-der-klub-v3-exp'))
+    .limit(1);
+  if (marker.length > 0) return;
+
+  const ownerRow = await db.select({ id: users.id }).from(users).limit(1);
+  if (!ownerRow.length) return;
+  const fallbackOwnerId = ownerRow[0].id;
+  const allUsers = await db.select({ id: users.id, role: users.role }).from(users);
+  const clubOwnerId = allUsers.find((u) => u.role === 'club_owner')?.id ?? fallbackOwnerId;
+  const barOwnerId = allUsers.find((u) => u.role === 'bar_owner')?.id ?? fallbackOwnerId;
+  const eventMgrId = allUsers.find((u) => u.role === 'event_manager')?.id ?? fallbackOwnerId;
+  const bouncerId = allUsers.find((u) => u.role === 'bouncer')?.id;
+
+  const now = Date.now();
+  const in30Days = new Date(now + 30 * 86400_000).toISOString();
+  const hoursJson = JSON.stringify({
+    monday: { open: true, startTime: '18:00', endTime: '02:00' },
+    tuesday: { open: true, startTime: '18:00', endTime: '02:00' },
+    wednesday: { open: true, startTime: '18:00', endTime: '03:00' },
+    thursday: { open: true, startTime: '20:00', endTime: '04:00' },
+    friday: { open: true, startTime: '21:00', endTime: '06:00' },
+    saturday: { open: true, startTime: '21:00', endTime: '06:00' },
+    sunday: { open: true, startTime: '18:00', endTime: '02:00' },
+  });
+
+  const buildVenue = (name: string, kind: 'club' | 'bar', idx: number, slugOverride?: string) => {
+    const city = pickCityForVenue(name, idx + (kind === 'bar' ? 3 : 0));
+    const street = city.streets[(idx + 2) % city.streets.length];
+    const crowd = CROWD_LEVELS[(idx + (kind === 'bar' ? 1 : 0)) % CROWD_LEVELS.length];
+    const cover = (kind === 'club' ? CLUB_IMAGES : BAR_IMAGES)[idx % (kind === 'club' ? CLUB_IMAGES : BAR_IMAGES).length];
+    const g1 = GENRES[idx % GENRES.length];
+    const g2 = GENRES[(idx + 3) % GENRES.length];
+    const d1 = DRINKS[idx % DRINKS.length];
+    const d2 = DRINKS[(idx + 2) % DRINKS.length];
+    const hasHH = idx % 2 === 0;
+    return {
+      ownerId: kind === 'club' ? clubOwnerId : barOwnerId,
+      kind,
+      name,
+      slug: slugOverride || `${slugify(name)}-${idx + 500}-v3-exp`,
+      description:
+        kind === 'club'
+          ? `Angesagter ${g1}- & ${g2}-Club in ${city.name} mit kristallklarem Soundsystem, VIP-Bereich und internationalen Gast-DJs.`
+          : `Stilvolle Cocktailbar & Lounge in ${city.name} mit ${d1}, ${d2} und entspannten Late-Night-Beats.`,
+      address: `${street} ${12 + (idx % 75)}`,
+      city: city.name,
+      country: city.name === 'München' ? 'DE' : city.name === 'Zürich' ? 'CH' : 'AT',
+      lat: jitter(city.lat, idx + (kind === 'club' ? 2100 : 3200), 0.05),
+      lng: jitter(city.lng, idx + (kind === 'club' ? 4300 : 5400), 0.065),
+      capacity: kind === 'club' ? 420 + (idx % 10) * 160 : 75 + (idx % 8) * 30,
+      priceLevel: 2 + (idx % 3),
+      minAge: kind === 'club' && idx % 4 === 0 ? 21 : 18,
+      dresscode: kind === 'club' ? DRESSCODES[idx % DRESSCODES.length] : 'Smart Casual',
+      musicGenres: kind === 'club' ? JSON.stringify([g1, g2]) : '[]',
+      drinkTypes: kind === 'bar' ? JSON.stringify([d1, d2]) : '[]',
+      status: 'active',
+      crowdLevel: crowd,
+      waitMinutes: crowd === 'chill' ? 0 : crowd === 'busy' ? 10 : crowd === 'packed' ? 20 : 35,
+      allianceActive: idx % 2 === 0,
+      openingHours: hoursJson,
+      happyHour: hasHH
+        ? JSON.stringify({
+            enabled: true,
+            days: ['thursday', 'friday', 'saturday'],
+            startTime: kind === 'club' ? '22:00' : '18:00',
+            endTime: kind === 'club' ? '23:30' : '20:30',
+            discountPercent: 25,
+            description:
+              kind === 'club'
+                ? '2-for-1 Longdrinks & Welcome Shots vor Mitternacht'
+                : 'Afterwork Signature Cocktails & Aperitivo -25%',
+          })
+        : null,
+      coverImageUrl: cover,
+      gallery: JSON.stringify([cover]),
+      translations: JSON.stringify({
+        en: {
+          description:
+            kind === 'club'
+              ? `Premier ${g1} & ${g2} nightclub in ${city.name} with festival sound, VIP booths and guest DJs.`
+              : `Stylish cocktail bar & lounge in ${city.name} known for ${d1}, ${d2} and late-night beats.`,
+        },
+        es: {
+          description:
+            kind === 'club'
+              ? `Club nocturno de ${g1} y ${g2} en ${city.name} con sonido profesional y zona VIP.`
+              : `Coctelería y lounge en ${city.name} especializada en ${d1} y ${d2}.`,
+        },
+        it: {
+          description:
+            kind === 'club'
+              ? `Club di ${g1} e ${g2} a ${city.name} con impianto audio potente e area VIP.`
+              : `Cocktail bar & lounge a ${city.name} specializzato in ${d1} e ${d2}.`,
+        },
+        fr: {
+          description:
+            kind === 'club'
+              ? `Club ${g1} & ${g2} à ${city.name} avec carré VIP et DJs internationaux.`
+              : `Bar à cocktails raffiné à ${city.name} avec ${d1} et ${d2}.`,
+        },
+      }),
+      viewCount: 160 + ((idx * 79) % 2100),
+    };
+  };
+
+  const newVenueRows = [
+    ...EXPANSION_CLUBS.map((name, idx) =>
+      buildVenue(name, 'club', idx, idx === 0 ? 'o-der-klub-v3-exp' : undefined)
+    ),
+    ...EXPANSION_BARS.map((name, idx) => buildVenue(name, 'bar', idx)),
+  ];
+
+  const insertedVenues = await batchInsert(venues, newVenueRows, 24);
+
+  if (bouncerId) {
+    await batchInsert(
+      venueStaff,
+      insertedVenues.map((v) => ({ venueId: v.id, userId: bouncerId, staffRole: 'door' })),
+      40
+    );
+  }
+
+  await batchInsert(
+    venueSubscriptions,
+    insertedVenues.map((v, i) => ({
+      venueId: v.id,
+      planName: i % 5 === 0 ? 'elite' : i % 2 === 0 ? 'premium' : 'basic',
+      status: 'active',
+      endsAt: in30Days,
+    })),
+    32
+  );
+
+  await batchInsert(
+    bottlePackages,
+    insertedVenues.slice(0, 64).map((v, i) => ({
+      venueId: v.id,
+      name: i % 2 === 0 ? 'VIP Dancefloor Lounge' : 'Premium Bottle Booth',
+      description: 'Reservierter Tisch inkl. Fast-Lane Einlass & Host Service.',
+      priceCents: (290 + (i % 4) * 80) * 100,
+      minSpendCents: (290 + (i % 4) * 80) * 100,
+      maxGuests: 6 + (i % 3) * 2,
+      includes: JSON.stringify(['VIP Fast Lane für die Crew', '2 Flaschen nach Wahl + Beigetränke']),
+      active: true,
+    })),
+    32
+  );
+
+  const zones = await batchInsert(
+    venueZones,
+    insertedVenues.slice(0, 64).map((v, i) => ({
+      venueId: v.id,
+      name: i % 2 === 0 ? 'VIP Galerie' : 'Mainfloor Booth',
+      color: i % 2 === 0 ? '#8b5cf6' : '#ec4899',
+    })),
+    32
+  );
+
+  await batchInsert(
+    venueTables,
+    zones.map((z, i) => ({
+      venueId: z.venueId,
+      zoneId: z.id,
+      label: `VIP-E${i + 1}`,
+      capacity: 6 + (i % 4),
+      minSpendCents: (260 + (i % 4) * 90) * 100,
+      isActive: true,
+    })),
+    32
+  );
+
+  // +80 New Upcoming Events (24 happening tonight + 56 across next 21 days!)
+  const newEventRows = Array.from({ length: 80 }, (_, idx) => {
+    const v = insertedVenues[idx % insertedVenues.length];
+    const dj1 = EXPANSION_DJS[idx % EXPANSION_DJS.length];
+    const dj2 = DJ_NAMES[(idx + 3) % DJ_NAMES.length];
+    const genre = GENRES[(idx + 1) % GENRES.length];
+    const theme = EXPANSION_EVENT_THEMES[idx % EXPANSION_EVENT_THEMES.length];
+    const startMs =
+      idx < 24
+        ? now + (2 + (idx % 4)) * 3600_000
+        : now + ((idx % 21) + 1) * 86400_000 + 22 * 3600_000;
+    const cover = CLUB_IMAGES[(idx + 4) % CLUB_IMAGES.length];
+    return {
+      venueId: v.id,
+      organizerId: idx % 2 === 0 ? eventMgrId : v.ownerId,
+      title: `${theme}: ${dj1} @ ${v.name}`,
+      slug: `${slugify(theme)}-${slugify(dj1)}-${idx + 400}-v3-exp`,
+      description: `Live ${genre}-Session mit ${dj1} & ${dj2} im ${v.name} (${v.city}). Schneller QR-Einlass & streng limitierte Tickets.`,
+      startTime: new Date(startMs).toISOString(),
+      endTime: new Date(startMs + 6 * 3600_000).toISOString(),
+      coverImageUrl: cover,
+      status: 'published',
+      verificationStatus: 'approved',
+      minAge: 18,
+      genre,
+      lineup: JSON.stringify([dj1, dj2, 'Resident Support']),
+      dresscode: DRESSCODES[idx % DRESSCODES.length],
+      featured: idx < 8,
+      waitlistEnabled: true,
+      translations: JSON.stringify({
+        en: {
+          title: `${theme}: ${dj1} at ${v.name}`,
+          description: `Live ${genre} night featuring ${dj1} & ${dj2} at ${v.name} (${v.city}). Fast QR entry.`,
+        },
+        es: {
+          title: `${theme}: ${dj1} en ${v.name}`,
+          description: `Noche de ${genre} con ${dj1} y ${dj2} en ${v.name} (${v.city}).`,
+        },
+        it: {
+          title: `${theme}: ${dj1} @ ${v.name}`,
+          description: `Serata ${genre} con ${dj1} e ${dj2} al ${v.name} (${v.city}).`,
+        },
+        fr: {
+          title: `${theme} : ${dj1} au ${v.name}`,
+          description: `Soirée ${genre} avec ${dj1} & ${dj2} au ${v.name} (${v.city}).`,
+        },
+      }),
+    };
+  });
+
+  const insertedEvents = await batchInsert(events, newEventRows, 24);
+  const evTiers: any[] = [];
+  insertedEvents.forEach((ev, i) => {
+    const basePrice = 1400 + (i % 5) * 300;
+    evTiers.push(
+      { eventId: ev.id, name: 'Early Bird', priceCents: basePrice, quantity: 90, soldCount: 35 + (i % 40), available: true },
+      { eventId: ev.id, name: 'Regular', priceCents: basePrice + 600, quantity: 200, soldCount: 55 + (i % 90), available: true },
+      { eventId: ev.id, name: 'VIP Fast Lane', priceCents: basePrice + 2400, quantity: 35, soldCount: 8 + (i % 20), available: true }
+    );
+  });
+  await batchInsert(ticketCategories, evTiers, 45);
+
+  await batchInsert(
+    flashDeals,
+    insertedVenues.slice(0, 24).map((v, idx) => {
+      const isClub = v.kind === 'club';
+      return {
+        venueId: v.id,
+        title: isClub ? `VIP Fast-Lane + Shot @ ${v.name}` : `2-for-1 Drinks @ ${v.name}`,
+        description: isClub
+          ? 'Heute Nacht ohne Anstehen rein — limitierte Clubify Plätze.'
+          : 'Cocktail Happy-Hour exklusiv über Clubify einlösbar.',
+        discountLabel: isClub ? 'FAST LANE' : '2 FOR 1',
+        maxClaims: 30,
+        claimedCount: 5 + (idx % 10),
+        expiresAt: new Date(now + (5 + (idx % 7)) * 3600_000).toISOString(),
+        translations: JSON.stringify({
+          en: {
+            title: isClub ? `VIP Fast-Lane + Shot @ ${v.name}` : `2-for-1 Drinks @ ${v.name}`,
+            description: isClub ? 'Skip the line tonight — limited spots.' : 'Claim 2-for-1 signature drinks tonight.',
+            discountLabel: isClub ? 'FAST LANE' : '2 FOR 1',
+          },
+        }),
+        active: true,
+      };
+    }),
+    12
   );
 }

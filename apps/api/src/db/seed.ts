@@ -33,7 +33,7 @@ import {
   flashDeals,
 } from './schema.js';
 import { hashPassword } from '../lib/crypto.js';
-import { seedBulkData } from './seedBulk.js';
+import { ensureCatalogExpansion, seedBulkData } from './seedBulk.js';
 import { randomToken, slugify } from '../lib/slug.js';
 
 function nextWeekdayIso(targetDay: number, hour: number, minute = 0, addWeeks = 0): string {
@@ -55,7 +55,10 @@ export async function seedDatabase() {
   await initDatabase();
 
   const existing = await db.select().from(users).limit(1);
-  if (existing.length > 0) return;
+  if (existing.length > 0) {
+    await ensureCatalogExpansion();
+    return;
+  }
 
   const passwordHash = await hashPassword('password');
   const nowIso = new Date().toISOString();
