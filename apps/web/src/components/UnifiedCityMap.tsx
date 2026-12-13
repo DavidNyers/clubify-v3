@@ -3058,8 +3058,9 @@ export function UnifiedCityMap({
     if (startY == null) return;
     const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
     const dy = clientY - startY;
+    const minH = Math.min(transitDragStartHeightRef.current || 110, 110);
     const nextH = Math.max(
-      Math.round(vh * 0.28),
+      minH,
       Math.min(Math.round(vh * 0.94), Math.round(transitDragStartHeightRef.current - dy))
     );
     setTransitDragHeightPx(nextH);
@@ -3077,14 +3078,20 @@ export function UnifiedCityMap({
     const endH = transitDragHeightPx ?? transitDragStartHeightRef.current;
     const endRatio = endH / vh;
     let nextDetent: 'peek' | 'half' | 'full' = transitSheetDetent;
-    if (dy < -160 || endRatio >= 0.78) {
-      nextDetent = 'full';
-    } else if (dy > 160 || endRatio < 0.43) {
-      nextDetent = 'peek';
-    } else if (dy < -24) {
-      nextDetent = transitSheetDetent === 'peek' ? 'half' : 'full';
-    } else if (dy > 24) {
-      nextDetent = transitSheetDetent === 'full' ? 'half' : 'peek';
+    if (Math.abs(dy) >= 22) {
+      if (dy < 0) {
+        if (transitSheetDetent === 'peek') {
+          nextDetent = dy < -220 || endRatio >= 0.72 ? 'full' : 'half';
+        } else {
+          nextDetent = 'full';
+        }
+      } else {
+        if (transitSheetDetent === 'full') {
+          nextDetent = dy > 220 || endRatio <= 0.42 ? 'peek' : 'half';
+        } else {
+          nextDetent = 'peek';
+        }
+      }
     }
     setTransitSheetDetent(nextDetent);
     setTransitDragHeightPx(null);
@@ -3986,11 +3993,11 @@ export function UnifiedCityMap({
                           <div className="w-11 h-1.5 rounded-full bg-white/30 hover:bg-white/45 transition-colors" />
                         </div>
 
-                        {/* Summary Header + Beenden (also draggable!) */}
+                        {/* Summary Header + Beenden (also draggable across 3 snap points!) */}
                         <div
                           onPointerDown={(e) => {
                             if ((e.target as HTMLElement).closest('button, a')) return;
-                            handleTransitDragStart(e.clientY);
+                            handleTransitDragStart(e.clientY, e.currentTarget as HTMLElement, e.pointerId);
                           }}
                           onPointerMove={(e) => handleTransitDragMove(e.clientY)}
                           onPointerUp={(e) => handleTransitDragEnd(e.clientY)}
@@ -4300,7 +4307,7 @@ export function UnifiedCityMap({
                         onPointerDown={(e) => {
                           if (routeMode !== 'transit' || rideMenuOpen) return;
                           if ((e.target as HTMLElement).closest('button, a')) return;
-                          handleTransitDragStart(e.clientY);
+                          handleTransitDragStart(e.clientY, e.currentTarget as HTMLElement, e.pointerId);
                         }}
                         onPointerMove={(e) => {
                           if (routeMode === 'transit' && !rideMenuOpen) handleTransitDragMove(e.clientY);
