@@ -298,6 +298,9 @@ export function UnifiedCityMap({
   const pendingFlyToUserRef = useRef(false);
   const lastRouteOriginRef = useRef<{ lat: number; lng: number } | null>(null);
   const lastRerouteAtRef = useRef<number>(0);
+  const followCameraRef = useRef(false);
+  const hasAbsoluteCompassRef = useRef(false);
+  const lastBearingUpdateRef = useRef(0);
 
   const [routeMode, setRouteMode] = useState<RouteMode | null>(null);
   const [routeInfo, setRouteInfo] = useState<RouteInfo | null>(null);
@@ -312,6 +315,7 @@ export function UnifiedCityMap({
   const compassHeadingRef = useRef<number | null>(null);
   compassHeadingRef.current = compassHeading;
   const [followCamera, setFollowCamera] = useState(false);
+  followCameraRef.current = followCamera;
   const [voiceEnabled, setVoiceEnabled] = useState(false);
   const [navVolume, setNavVolume] = useState<number>(() => {
     try {
@@ -365,32 +369,77 @@ export function UnifiedCityMap({
   }, []);
 
   // Listen to live hardware compass (iOS webkitCompassHeading + Android deviceorientationabsolute)
+  // Smoothly rotates BOTH the blue heading cone AND the MapLibre camera when followCamera is active!
   useEffect(() => {
     if (compact || typeof window === 'undefined') return;
 
-    const handleOrientation = (ev: DeviceOrientationEvent) => {
-      const anyEv = ev as DeviceOrientationEvent & { webkitCompassHeading?: number };
-      let heading: number | null = null;
-      if (typeof anyEv.webkitCompassHeading === 'number' && !Number.isNaN(anyEv.webkitCompassHeading)) {
-        heading = anyEv.webkitCompassHeading;
-      } else if (typeof ev.alpha === 'number' && !Number.isNaN(ev.alpha)) {
-        // Android compass: alpha is counter-clockwise from North -> convert to clockwise bearing
-        heading = (360 - ev.alpha) % 360;
+    const applyHeading = (heading: number) => {
+      const normalized = ((heading % 360) + 360) % 360;
+      compassHeadingRef.current = normalized;
+      setCompassHeading(normalized);
+
+      const map = mapRef.current;
+      if (!map) return;
+
+      if (headingConeRef.current) {
+        const relDeg = normalized - map.getBearing();
+        headingConeRef.current.style.opacity = '1';
+        headingConeRef.current.style.transform = `rotate(${relDeg}deg)`;
       }
-      if (heading != null) {
-        setCompassHeading(heading);
-        if (headingConeRef.current && mapRef.current) {
-          const relDeg = heading - mapRef.current.getBearing();
-          headingConeRef.current.style.opacity = '1';
-          headingConeRef.current.style.transform = `rotate(${relDeg}deg)`;
+
+      // Live Heading-Up map rotation when Follow Mode is active (throttled cleanly for 60fps smoothness)
+      if (followCameraRef.current) {
+        const now = performance.now();
+        if (now - lastBearingUpdateRef.current >= 140) {
+          lastBearingUpdateRef.current = now;
+          const currentBearing = ((map.getBearing() % 360) + 360) % 360;
+          const diff = Math.abs(((normalized - currentBearing + 540) % 360) - 180);
+          if (diff >= 3) {
+            map.easeTo({
+              bearing: normalized,
+              duration: 240,
+              easing: (t) => t,
+            });
+          }
         }
       }
     };
 
-    window.addEventListener('deviceorientationabsolute', handleOrientation as EventListener, true);
+    const getScreenAngle = () => {
+      const angle = window.screen?.orientation?.angle ?? (window as any).orientation ?? 0;
+      return typeof angle === 'number' ? angle : 0;
+    };
+
+    const handleAbsoluteOrientation = (ev: DeviceOrientationEvent) => {
+      if (typeof ev.alpha === 'number' && !Number.isNaN(ev.alpha)) {
+        hasAbsoluteCompassRef.current = true;
+        applyHeading(360 - ev.alpha + getScreenAngle());
+      }
+    };
+
+    const handleOrientation = (ev: DeviceOrientationEvent) => {
+      const anyEv = ev as DeviceOrientationEvent & { webkitCompassHeading?: number };
+      if (typeof anyEv.webkitCompassHeading === 'number' && !Number.isNaN(anyEv.webkitCompassHeading)) {
+        applyHeading(anyEv.webkitCompassHeading);
+        return;
+      }
+      // On Android, skip relative deviceorientation if true magnetic deviceorientationabsolute is firing
+      if (hasAbsoluteCompassRef.current) return;
+      if (ev.absolute && typeof ev.alpha === 'number' && !Number.isNaN(ev.alpha)) {
+        applyHeading(360 - ev.alpha + getScreenAngle());
+      } else if (typeof ev.alpha === 'number' && !Number.isNaN(ev.alpha)) {
+        applyHeading(360 - ev.alpha + getScreenAngle());
+      }
+    };
+
+    window.addEventListener('deviceorientationabsolute', handleAbsoluteOrientation as EventListener, true);
     window.addEventListener('deviceorientation', handleOrientation, true);
     return () => {
-      window.removeEventListener('deviceorientationabsolute', handleOrientation as EventListener, true);
+      window.removeEventListener(
+        'deviceorientationabsolute',
+        handleAbsoluteOrientation as EventListener,
+        true
+      );
       window.removeEventListener('deviceorientation', handleOrientation, true);
     };
   }, [compact]);
@@ -1131,7 +1180,29 @@ export function UnifiedCityMap({
           fromCenter: !useGps,
           steps: parsedSteps,
         });
-        if (!followCamera) {
+        if (followCamera) {
+          // Stay locked onto live user GPS in 3D heading-up perspective!
+          if (effectiveGps) {
+            map.easeTo({
+              center: [effectiveGps.lng, effectiveGps.lat],
+              zoom: routeMode === 'foot' ? 17.2 : 16.4,
+              pitch: 52,
+              bearing: effectiveGps.heading ?? map.getBearing(),
+              duration: 500,
+            });
+          }
+        } else if (useGps && typeof window !== 'undefined' && window.innerWidth < 1024) {
+          // On Mobile with live GPS: auto-engage 3D Heading-Up Follow Mode immediately!
+          setFollowCamera(true);
+          setIs3D(true);
+          map.easeTo({
+            center: [startLng, startLat],
+            zoom: routeMode === 'foot' ? 17.2 : 16.4,
+            pitch: 52,
+            bearing: effectiveGps?.heading ?? 0,
+            duration: 650,
+          });
+        } else {
           fitRouteBounds(route.geometry.coordinates);
         }
       })
@@ -1316,11 +1387,16 @@ export function UnifiedCityMap({
           duration: 650,
         });
       } else {
+        // Toggle live Heading-Up follow on regular map when tapping 🎯 while already on GPS
+        const nextFollow = !followCamera;
+        setFollowCamera(nextFollow);
         const canvasWidth = containerRef.current?.clientWidth || window.innerWidth;
         const clampedLeft = Math.min(leftInsetPx, Math.max(0, Math.floor(canvasWidth * 0.68)));
         map.flyTo({
           center: [effectiveGps.lng, effectiveGps.lat],
-          zoom: 14.8,
+          zoom: nextFollow ? 16 : 14.8,
+          pitch: nextFollow ? 42 : 0,
+          bearing: nextFollow ? (effectiveGps.heading ?? 0) : 0,
           padding: { top: 48, bottom: 48, left: clampedLeft + 28, right: 32 },
           duration: 700,
           essential: true,
@@ -1328,6 +1404,7 @@ export function UnifiedCityMap({
       }
     } else {
       pendingFlyToUserRef.current = true;
+      setFollowCamera(true);
       detectNearMe();
     }
   };

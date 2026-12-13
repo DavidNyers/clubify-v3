@@ -382,6 +382,13 @@ export function DiscoverPage({
     detectNearMe(() => setSortBy('distance'));
   };
 
+  const handleSortChange = (val: 'popular' | 'distance' | 'wait' | 'rating') => {
+    setSortBy(val);
+    if (val === 'distance' && !userCoords?.isGps) {
+      detectNearMe();
+    }
+  };
+
   // Venues Query
   const venueQs = new URLSearchParams();
   if (tab === 'club' || tab === 'bar') venueQs.set('kind', tab);
@@ -537,7 +544,69 @@ export function DiscoverPage({
 
   const clubsList = useMemo(() => sortedVenues.filter((v) => v.kind === 'club'), [sortedVenues]);
   const barsList = useMemo(() => sortedVenues.filter((v) => v.kind === 'bar'), [sortedVenues]);
-  const promotedVenues = useMemo(() => sortedVenues.filter((v) => v.isPromoted), [sortedVenues]);
+  // Fair-Share Weighted Impression-Pacing + 5-Min Time-Bucket Rotation for Sponsored Venues
+  const [sponsorSessionSeed] = useState(() => Math.floor(Math.random() * 1000));
+  const promotedVenues = useMemo(() => {
+    const list = sortedVenues.filter((v) => v.isPromoted);
+    if (list.length <= 1) return list;
+
+    let impressionMap: Record<string, number> = {};
+    try {
+      impressionMap = JSON.parse(localStorage.getItem('clubify_sponsor_impressions') || '{}');
+    } catch {
+      impressionMap = {};
+    }
+
+    const planWeight = (plan?: string) => (plan === 'enterprise' ? 3 : plan === 'pro' ? 2 : 1);
+    const timeBucket = Math.floor(Date.now() / (5 * 60_000));
+
+    return [...list].sort((a, b) => {
+      const wA = planWeight(a.currentPlan);
+      const wB = planWeight(b.currentPlan);
+      // 1. Impression-Pacing: lowest (impressions / planWeight) goes first for strict fair share!
+      const paceA = (impressionMap[String(a.id)] || 0) / wA;
+      const paceB = (impressionMap[String(b.id)] || 0) / wB;
+      if (Math.abs(paceA - paceB) > 0.25) return paceA - paceB;
+
+      // 2. Gentle proximity boost when sorting by distance
+      if (sortBy === 'distance') {
+        const dA = venueDistanceKm(a) ?? 99;
+        const dB = venueDistanceKm(b) ?? 99;
+        if (Math.abs(dA - dB) > 0.8) return dA - dB;
+      }
+
+      // 3. Deterministic 5-minute + session fair rotation (zero alphabetical bias)
+      const hashA = (a.id * 31 + timeBucket * 17 + sponsorSessionSeed) % 97;
+      const hashB = (b.id * 31 + timeBucket * 17 + sponsorSessionSeed) % 97;
+      return hashA - hashB;
+    });
+  }, [sortedVenues, sortBy, sponsorSessionSeed]);
+
+  // Record 1 fair-share impression for the currently shown top sponsor(s) per view
+  const lastTrackedSponsorKeyRef = useRef('');
+  useEffect(() => {
+    if (promotedVenues.length === 0) return;
+    const isSplitOrMap = workspaceView !== 'grid';
+    const maxSlots =
+      typeof window !== 'undefined' && window.innerWidth >= 1536 && !isSplitOrMap
+        ? 3
+        : typeof window !== 'undefined' && window.innerWidth >= 1280
+          ? 2
+          : 1;
+    const visible = promotedVenues.slice(0, maxSlots);
+    const key = `${city}-${tab}-${sortBy}-${visible.map((v) => v.id).join(',')}`;
+    if (lastTrackedSponsorKeyRef.current === key) return;
+    lastTrackedSponsorKeyRef.current = key;
+    try {
+      const raw = JSON.parse(localStorage.getItem('clubify_sponsor_impressions') || '{}') as Record<string, number>;
+      for (const v of visible) {
+        raw[String(v.id)] = (raw[String(v.id)] || 0) + 1;
+      }
+      localStorage.setItem('clubify_sponsor_impressions', JSON.stringify(raw));
+    } catch {
+      // ignore storage errors
+    }
+  }, [promotedVenues, city, tab, sortBy, workspaceView]);
   const allianceCount = useMemo(() => sortedVenues.filter((v) => v.allianceActive).length, [sortedVenues]);
   const promotedEvents = useMemo(() => filteredEvents.filter((e) => e.featured), [filteredEvents]);
   const hasActiveAlliance = Boolean(user && user.allianceStatus === 'active' && user.allianceTier !== 'none');
@@ -1849,7 +1918,7 @@ export function DiscoverPage({
               <div className="w-40 sm:w-44">
                 <CustomSelect
                   value={sortBy}
-                  onChange={(val) => setSortBy(val as 'popular' | 'distance' | 'wait' | 'rating')}
+                  onChange={(val) => handleSortChange(val as 'popular' | 'distance' | 'wait' | 'rating')}
                   size="sm"
                   variant="pill"
                   options={
@@ -1917,7 +1986,7 @@ export function DiscoverPage({
               <div className="shrink-0">
                 <CustomSelect
                   value={sortBy}
-                  onChange={(val) => setSortBy(val as 'popular' | 'distance' | 'wait' | 'rating')}
+                  onChange={(val) => handleSortChange(val as 'popular' | 'distance' | 'wait' | 'rating')}
                   size="sm"
                   variant="ghost"
                   menuAlign="right"
@@ -2025,54 +2094,99 @@ export function DiscoverPage({
                     </div>
                     <div
                       className={`grid gap-3.5 ${
-                        promotedVenues.length === 1 || showDesktopMap ? 'grid-cols-1 2xl:grid-cols-2' : 'grid-cols-1 xl:grid-cols-2'
+                        promotedVenues.length === 1
+                          ? 'grid-cols-1'
+                          : showDesktopMap
+                            ? 'grid-cols-1 2xl:grid-cols-2'
+                            : 'grid-cols-1 xl:grid-cols-2 2xl:grid-cols-3'
                       }`}
                     >
-                      {promotedVenues.slice(0, 2).map((v) => renderPromotedVenueBanner(v))}
+                      {promotedVenues.slice(0, showDesktopMap ? 2 : 3).map((v, idx) => (
+                        <div
+                          key={v.id}
+                          className={
+                            idx === 0
+                              ? ''
+                              : idx === 1
+                                ? showDesktopMap
+                                  ? 'hidden 2xl:block'
+                                  : 'hidden xl:block'
+                                : 'hidden 2xl:block'
+                          }
+                        >
+                          {renderPromotedVenueBanner(v)}
+                        </div>
+                      ))}
                     </div>
                   </section>
                 )}
 
-                {clubsList.length > 0 && (
+                {sortBy === 'distance' ? (
                   <section className="space-y-3">
-                    <div className="flex items-center justify-between">
-                      <h2 className="font-display font-semibold text-base text-zinc-950 dark:text-white flex items-baseline gap-2">
-                        {dc.tabClubs} · {activeCityLabel}
-                        <span className="text-xs font-normal text-zinc-500">({clubsList.length})</span>
+                    <div className="flex items-center justify-between gap-2">
+                      <h2 className="font-display font-semibold text-base text-zinc-950 dark:text-white flex items-center gap-2">
+                        <Navigation className="w-4 h-4 text-violet-400" />
+                        {dc.sortDistance} · {activeCityLabel}
+                        <span className="text-xs font-normal text-zinc-500">({sortedVenues.length})</span>
                       </h2>
-                      <button
-                        type="button"
-                        onClick={() => switchTab('club')}
-                        className="text-xs font-medium text-zinc-500 hover:text-zinc-900 dark:hover:text-white transition-colors cursor-pointer"
-                      >
-                        {dc.allClubsLink} →
-                      </button>
+                      {!userCoords?.isGps && (
+                        <button
+                          type="button"
+                          onClick={handleNearMe}
+                          className="text-xs font-semibold text-violet-400 hover:text-violet-300 cursor-pointer"
+                        >
+                          GPS →
+                        </button>
+                      )}
                     </div>
                     <div className={`grid ${cardGridCols} gap-4`}>
-                      {clubsList.slice(0, showDesktopMap ? 6 : 4).map((v) => renderVenueInfoCard(v))}
+                      {sortedVenues.slice(0, 24).map((v) => renderVenueInfoCard(v))}
                     </div>
                   </section>
-                )}
+                ) : (
+                  <>
+                    {clubsList.length > 0 && (
+                      <section className="space-y-3">
+                        <div className="flex items-center justify-between">
+                          <h2 className="font-display font-semibold text-base text-zinc-950 dark:text-white flex items-baseline gap-2">
+                            {dc.tabClubs} · {activeCityLabel}
+                            <span className="text-xs font-normal text-zinc-500">({clubsList.length})</span>
+                          </h2>
+                          <button
+                            type="button"
+                            onClick={() => switchTab('club')}
+                            className="text-xs font-medium text-zinc-500 hover:text-zinc-900 dark:hover:text-white transition-colors cursor-pointer"
+                          >
+                            {dc.allClubsLink} →
+                          </button>
+                        </div>
+                        <div className={`grid ${cardGridCols} gap-4`}>
+                          {clubsList.slice(0, showDesktopMap ? 6 : 4).map((v) => renderVenueInfoCard(v))}
+                        </div>
+                      </section>
+                    )}
 
-                {barsList.length > 0 && (
-                  <section className="space-y-3">
-                    <div className="flex items-center justify-between">
-                      <h2 className="font-display font-semibold text-base text-zinc-950 dark:text-white flex items-baseline gap-2">
-                        {dc.tabBars} · {activeCityLabel}
-                        <span className="text-xs font-normal text-zinc-500">({barsList.length})</span>
-                      </h2>
-                      <button
-                        type="button"
-                        onClick={() => switchTab('bar')}
-                        className="text-xs font-medium text-zinc-500 hover:text-zinc-900 dark:hover:text-white transition-colors cursor-pointer"
-                      >
-                        {dc.allBarsLink} →
-                      </button>
-                    </div>
-                    <div className={`grid ${cardGridCols} gap-4`}>
-                      {barsList.slice(0, showDesktopMap ? 6 : 4).map((v) => renderVenueInfoCard(v))}
-                    </div>
-                  </section>
+                    {barsList.length > 0 && (
+                      <section className="space-y-3">
+                        <div className="flex items-center justify-between">
+                          <h2 className="font-display font-semibold text-base text-zinc-950 dark:text-white flex items-baseline gap-2">
+                            {dc.tabBars} · {activeCityLabel}
+                            <span className="text-xs font-normal text-zinc-500">({barsList.length})</span>
+                          </h2>
+                          <button
+                            type="button"
+                            onClick={() => switchTab('bar')}
+                            className="text-xs font-medium text-zinc-500 hover:text-zinc-900 dark:hover:text-white transition-colors cursor-pointer"
+                          >
+                            {dc.allBarsLink} →
+                          </button>
+                        </div>
+                        <div className={`grid ${cardGridCols} gap-4`}>
+                          {barsList.slice(0, showDesktopMap ? 6 : 4).map((v) => renderVenueInfoCard(v))}
+                        </div>
+                      </section>
+                    )}
+                  </>
                 )}
 
                 {filteredEvents.length > 0 && (
@@ -2135,10 +2249,29 @@ export function DiscoverPage({
                     </div>
                     <div
                       className={`grid gap-3.5 ${
-                        promotedVenues.length === 1 || showDesktopMap ? 'grid-cols-1 2xl:grid-cols-2' : 'grid-cols-1 xl:grid-cols-2'
+                        promotedVenues.length === 1
+                          ? 'grid-cols-1'
+                          : showDesktopMap
+                            ? 'grid-cols-1 2xl:grid-cols-2'
+                            : 'grid-cols-1 xl:grid-cols-2 2xl:grid-cols-3'
                       }`}
                     >
-                      {promotedVenues.slice(0, 2).map((v) => renderPromotedVenueBanner(v))}
+                      {promotedVenues.slice(0, showDesktopMap ? 2 : 3).map((v, idx) => (
+                        <div
+                          key={v.id}
+                          className={
+                            idx === 0
+                              ? ''
+                              : idx === 1
+                                ? showDesktopMap
+                                  ? 'hidden 2xl:block'
+                                  : 'hidden xl:block'
+                                : 'hidden 2xl:block'
+                          }
+                        >
+                          {renderPromotedVenueBanner(v)}
+                        </div>
+                      ))}
                     </div>
                   </section>
                 )}
@@ -2361,6 +2494,10 @@ export function DiscoverPage({
                 setWorkspaceView('map');
               }}
               onShowRoute={() => {
+                const DOE = (window as any).DeviceOrientationEvent;
+                if (DOE && typeof DOE.requestPermission === 'function') {
+                  DOE.requestPermission().catch(() => {});
+                }
                 navReturnStateRef.current = { view: workspaceView, venueSlug: sheetSlug };
                 setRouteTargetSlug(sheetSlug);
                 setRouteRequestTick((n) => n + 1);
@@ -2632,7 +2769,7 @@ export function DiscoverPage({
                         <button
                           key={opt.value}
                           type="button"
-                          onClick={() => setSortBy(opt.value)}
+                          onClick={() => handleSortChange(opt.value)}
                           className={`px-3 py-2 rounded-xl text-xs font-semibold text-left border cursor-pointer transition-colors ${
                             sortBy === opt.value
                               ? 'bg-violet-600 text-white border-violet-500'
