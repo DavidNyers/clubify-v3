@@ -19,6 +19,7 @@ import { adminRoutes } from './routes/admin.js';
 import { uploadRoutes, UPLOADS_DIR } from './routes/uploads.js';
 import { socialRoutes } from './routes/phase2.js';
 import { translateRoutes } from './routes/translate.js';
+import { walletRoutes } from './routes/wallet.js';
 
 export function createApp() {
   const app = new Hono<{ Variables: AppVariables }>();
@@ -85,6 +86,7 @@ export function createApp() {
   app.route('/api/v1/uploads', uploadRoutes);
   app.route('/api/v1/social', socialRoutes);
   app.route('/api/v1/translate', translateRoutes);
+  app.route('/api/v1/wallet', walletRoutes);
 
   app.onError((err, c) => {
     console.error('API Error:', err);

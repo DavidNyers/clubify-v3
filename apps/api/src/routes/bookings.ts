@@ -230,7 +230,7 @@ bookingRoutes.post('/checkout/event/:eventId', requireAuth, async (c) => {
 
   const [venueRow] = await db.select().from(venues).where(eq(venues.id, evt.venueId)).limit(1);
   const session = await stripe.checkout.sessions.create({
-    payment_method_types: ['card', 'paypal'],
+    payment_method_types: ['card', 'eps', 'klarna', 'paypal'],
     mode: 'payment',
     line_items: [
       {

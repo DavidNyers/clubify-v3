@@ -43,6 +43,8 @@ import { hapticTap } from '../lib/native';
 import { CustomSelect } from '../components/ui/CustomSelect';
 import { ClubifyLoader } from '../components/ClubifyLogo';
 import { VenueDetailSheet } from '../components/VenueDetailSheet';
+import { EventDetailSheet } from '../components/EventDetailSheet';
+import { ReserveModal } from '../components/ReserveModal';
 import { UnifiedCityMap } from '../components/UnifiedCityMap';
 
 export type DiscoverTab = 'all' | 'club' | 'bar' | 'events';
@@ -217,15 +219,20 @@ export function DiscoverPage({
     return 'grid';
   });
   const [hoveredVenueSlug, setHoveredVenueSlug] = useState<string | null>(null);
+  const [reserveVenue, setReserveVenue] = useState<VenueListItemDTO | null>(null);
   const activeVenueSlug = searchParams.get('venue');
+  const activeEventKey = searchParams.get('event');
   const [renderedVenueSlug, setRenderedVenueSlug] = useState<string | null>(activeVenueSlug);
-  const [sheetVisible, setSheetVisible] = useState<boolean>(Boolean(activeVenueSlug));
+  const [renderedEventKey, setRenderedEventKey] = useState<string | null>(activeEventKey);
+  const [sheetVisible, setSheetVisible] = useState<boolean>(Boolean(activeVenueSlug || activeEventKey));
   const dealsOnly = searchParams.get('deals') === '1';
 
-  // Two-frame GPU mount/unmount so the sheet glides smoothly BOTH IN and OUT at 60fps!
+  // Two-frame GPU mount/unmount so Venue & Event sheets glide smoothly BOTH IN and OUT at 60fps!
   useEffect(() => {
-    if (activeVenueSlug) {
-      setRenderedVenueSlug(activeVenueSlug);
+    const active = activeVenueSlug || activeEventKey;
+    if (activeVenueSlug) setRenderedVenueSlug(activeVenueSlug);
+    if (activeEventKey) setRenderedEventKey(activeEventKey);
+    if (active) {
       let raf2 = 0;
       const raf1 = window.requestAnimationFrame(() => {
         raf2 = window.requestAnimationFrame(() => setSheetVisible(true));
@@ -236,23 +243,27 @@ export function DiscoverPage({
       };
     }
     setSheetVisible(false);
-    const timer = window.setTimeout(() => setRenderedVenueSlug(null), 320);
+    const timer = window.setTimeout(() => {
+      setRenderedVenueSlug(null);
+      setRenderedEventKey(null);
+    }, 320);
     return () => window.clearTimeout(timer);
-  }, [activeVenueSlug]);
+  }, [activeVenueSlug, activeEventKey]);
 
   // Close sheet on Escape key
   useEffect(() => {
-    if (!activeVenueSlug) return;
+    if (!activeVenueSlug && !activeEventKey) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         const nextParams = new URLSearchParams(searchParams);
         nextParams.delete('venue');
+        nextParams.delete('event');
         setSearchParams(nextParams, { replace: true });
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [activeVenueSlug, searchParams, setSearchParams]);
+  }, [activeVenueSlug, activeEventKey, searchParams, setSearchParams]);
 
   const clearDealsMode = () => {
     hapticTap('light');
@@ -269,8 +280,76 @@ export function DiscoverPage({
   const [eventFilter, setEventFilter] = useState('');
   const [genre, setGenre] = useState('');
   const [mobileSheet, setMobileSheet] = useState<'search' | 'filter' | null>(null);
+  const [sheetDragY, setSheetDragY] = useState(0);
+  const [sheetDragging, setSheetDragging] = useState(false);
+  const sheetBodyRef = useRef<HTMLDivElement | null>(null);
+  const dragStartRef = useRef<{ y: number; t: number; active: boolean } | null>(null);
+
+  const closeMobileSheet = () => {
+    setSheetDragging(false);
+    setSheetDragY(0);
+    dragStartRef.current = null;
+    setMobileSheet(null);
+  };
+
+  const handleSheetTouchStart = (e: React.TouchEvent, fromHeader: boolean) => {
+    const touch = e.touches[0];
+    if (!touch) return;
+    if (!fromHeader && (sheetBodyRef.current?.scrollTop ?? 0) > 2) {
+      dragStartRef.current = null;
+      return;
+    }
+    dragStartRef.current = { y: touch.clientY, t: Date.now(), active: fromHeader };
+  };
+
+  const handleSheetTouchMove = (e: React.TouchEvent) => {
+    const st = dragStartRef.current;
+    const touch = e.touches[0];
+    if (!st || !touch) return;
+    const dy = touch.clientY - st.y;
+    if (!st.active) {
+      if (dy > 8 && (sheetBodyRef.current?.scrollTop ?? 0) <= 2) {
+        st.active = true;
+        st.y = touch.clientY;
+        st.t = Date.now();
+      } else {
+        return;
+      }
+    }
+    if (dy > 0) {
+      setSheetDragging(true);
+      setSheetDragY(dy);
+    } else {
+      setSheetDragY(0);
+    }
+  };
+
+  const handleSheetTouchEnd = () => {
+    const st = dragStartRef.current;
+    if (!st || !st.active) {
+      dragStartRef.current = null;
+      setSheetDragging(false);
+      setSheetDragY(0);
+      return;
+    }
+    const elapsed = Math.max(1, Date.now() - st.t);
+    const velocity = sheetDragY / elapsed;
+    setSheetDragging(false);
+    dragStartRef.current = null;
+    if (sheetDragY > 90 || (sheetDragY > 36 && velocity > 0.45)) {
+      hapticTap('light');
+      setSheetDragY(520);
+      window.setTimeout(() => closeMobileSheet(), 180);
+    } else {
+      setSheetDragY(0);
+    }
+  };
 
   useEffect(() => {
+    if (mobileSheet) {
+      setSheetDragY(0);
+      setSheetDragging(false);
+    }
     if (mobileSheet === 'search') {
       const id = window.setTimeout(() => searchInputRef.current?.focus(), 70);
       return () => window.clearTimeout(id);
@@ -332,7 +411,27 @@ export function DiscoverPage({
     hapticTap('light');
     prefetchVenue(venueSlug);
     const nextParams = new URLSearchParams(searchParams);
+    nextParams.delete('event');
     nextParams.set('venue', venueSlug);
+    setSearchParams(nextParams);
+  };
+
+  const prefetchEvent = (ev: EventDTO) => {
+    if (!ev.venueSlug || !ev.slug) return;
+    qc.prefetchQuery({
+      queryKey: ['event', ev.venueSlug, ev.slug],
+      queryFn: () => apiFetch(`/api/v1/events/${ev.venueSlug}/${ev.slug}`),
+      staleTime: 60_000,
+    });
+  };
+
+  const selectEventInPlace = (ev: EventDTO) => {
+    if (!ev.venueSlug || !ev.slug) return;
+    hapticTap('light');
+    prefetchEvent(ev);
+    const nextParams = new URLSearchParams(searchParams);
+    nextParams.delete('venue');
+    nextParams.set('event', `${ev.venueSlug}/${ev.slug}`);
     setSearchParams(nextParams);
   };
 
@@ -340,6 +439,7 @@ export function DiscoverPage({
     hapticTap('light');
     const nextParams = new URLSearchParams(searchParams);
     nextParams.delete('venue');
+    nextParams.delete('event');
     setSearchParams(nextParams, { replace: true });
   };
 
@@ -347,6 +447,12 @@ export function DiscoverPage({
     if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
     e.preventDefault();
     selectVenueInPlace(venueSlug);
+  };
+
+  const openEvent = (e: React.MouseEvent<HTMLElement>, ev: EventDTO) => {
+    if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+    e.preventDefault();
+    selectEventInPlace(ev);
   };
 
   const favMutation = useMutation({
@@ -642,12 +748,16 @@ export function DiscoverPage({
               </span>
             </div>
             <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-              <Link
-                to={`/reserve/${v.slug}`}
-                className="px-2.5 sm:px-3 py-1.5 rounded-lg border border-black/12 dark:border-white/12 hover:bg-black/[0.04] dark:hover:bg-white/[0.06] text-xs font-medium text-zinc-800 dark:text-zinc-200 transition-colors"
+              <button
+                type="button"
+                onClick={() => {
+                  hapticTap('light');
+                  setReserveVenue(v);
+                }}
+                className="px-2.5 sm:px-3 py-1.5 rounded-lg border border-black/12 dark:border-white/12 hover:bg-black/[0.04] dark:hover:bg-white/[0.06] text-xs font-medium text-zinc-800 dark:text-zinc-200 transition-colors cursor-pointer"
               >
                 {dc.reserveTable}
-              </Link>
+              </button>
               <Link
                 to={`/venues/${v.slug}`}
                 onClick={(e) => openVenue(e, v.slug)}
@@ -981,12 +1091,16 @@ export function DiscoverPage({
           >
             <Heart className={`w-3.5 h-3.5 ${v.isFavorite ? 'fill-current' : ''}`} />
           </button>
-          <Link
-            to={`/venues/${v.slug}?tab=tables`}
-            className="px-3 py-1.5 rounded-lg border border-black/12 dark:border-white/12 hover:bg-black/[0.04] dark:hover:bg-white/[0.06] text-xs font-medium text-zinc-800 dark:text-zinc-200"
+          <button
+            type="button"
+            onClick={() => {
+              hapticTap('light');
+              setReserveVenue(v);
+            }}
+            className="px-3 py-1.5 rounded-lg border border-black/12 dark:border-white/12 hover:bg-black/[0.04] dark:hover:bg-white/[0.06] text-xs font-medium text-zinc-800 dark:text-zinc-200 cursor-pointer"
           >
             {dc.reserveTable}
-          </Link>
+          </button>
           <Link
             to={`/venues/${v.slug}`}
             className="px-3.5 py-1.5 rounded-lg bg-violet-600/15 hover:bg-violet-600 border border-violet-500/25 hover:border-violet-500 text-xs font-semibold text-violet-600 dark:text-violet-300 hover:text-white inline-flex items-center gap-1 transition-colors"
@@ -1013,6 +1127,9 @@ export function DiscoverPage({
       <Link
         key={`pe-${e.id}`}
         to={`/venues/${e.venueSlug}/events/${e.slug}`}
+        onClick={(ev) => openEvent(ev, e)}
+        onTouchStart={() => prefetchEvent(e)}
+        onMouseEnter={() => prefetchEvent(e)}
         className="group flex flex-col rounded-2xl overflow-hidden bg-white dark:bg-[#0E0E13] border border-black/15 dark:border-white/[0.14] hover:border-black/30 dark:hover:border-white/25 transition-colors"
       >
         <div className="relative h-32 w-full overflow-hidden bg-zinc-900 shrink-0">
@@ -1106,6 +1223,9 @@ export function DiscoverPage({
       <Link
         key={e.id}
         to={`/venues/${e.venueSlug}/events/${e.slug}`}
+        onClick={(ev) => openEvent(ev, e)}
+        onTouchStart={() => prefetchEvent(e)}
+        onMouseEnter={() => prefetchEvent(e)}
         className={`group flex flex-col sm:flex-row rounded-2xl overflow-hidden border bg-white dark:bg-[#0E0E13] transition-colors ${
           e.featured
             ? 'border-black/20 dark:border-white/[0.16]'
@@ -1469,8 +1589,10 @@ export function DiscoverPage({
     </div>
   );
 
-  const sheetSlug = activeVenueSlug || renderedVenueSlug;
-  const sheetOpen = Boolean(activeVenueSlug) && sheetVisible;
+  const sheetSlug = activeVenueSlug ? activeVenueSlug : activeEventKey ? null : renderedVenueSlug;
+  const eventKey = activeEventKey ? activeEventKey : activeVenueSlug ? null : renderedEventKey;
+  const [eventVenueSlug, eventSlugOnly] = (eventKey || '').split('/');
+  const sheetOpen = Boolean(activeVenueSlug || activeEventKey) && sheetVisible;
 
   const activeVenueObj = useMemo(
     () =>
@@ -1478,6 +1600,14 @@ export function DiscoverPage({
         ? (venuesData?.venues ?? []).find((v) => v.slug === sheetSlug) || null
         : null,
     [venuesData?.venues, sheetSlug],
+  );
+
+  const activeEventObj = useMemo(
+    () =>
+      eventVenueSlug && eventSlugOnly
+        ? (eventsData?.events ?? []).find((e) => e.venueSlug === eventVenueSlug && e.slug === eventSlugOnly) || null
+        : null,
+    [eventsData?.events, eventVenueSlug, eventSlugOnly],
   );
 
   // Keep Map canvas 100% full-stage (absolute inset-0) -> ZERO WebGL resize stutter, ZERO clipped pins!
@@ -1490,7 +1620,9 @@ export function DiscoverPage({
 
   // Exact left inset of visible map area so pins & badge NEVER hide behind Cards or Detail Sheet!
   const mapLeftInsetPx = sheetOpen
-    ? 520
+    ? eventKey
+      ? 640
+      : 520
     : workspaceView === 'split' && stageWidth > 0
       ? Math.round(stageWidth * 0.6)
       : 0;
@@ -1525,12 +1657,12 @@ export function DiscoverPage({
           <UnifiedCityMap
             venues={sortedVenues}
             events={tab === 'events' ? filteredEvents : []}
-            activeVenueSlug={activeVenueSlug}
+            activeVenueSlug={activeVenueSlug || activeEventObj?.venueSlug || null}
             hoveredVenueSlug={hoveredVenueSlug}
             cityLabel={city || undefined}
             leftInsetPx={mapLeftInsetPx}
             onSelectVenue={selectVenueInPlace}
-            onSelectEvent={(ev) => navigate(`/venues/${ev.venueSlug}/events/${ev.slug}`)}
+            onSelectEvent={selectEventInPlace}
           />
 
           {/* Floating Top-Right Mode Toggle when in Full Map Mode OR when Detail Sheet is open in Split */}
@@ -2103,69 +2235,107 @@ export function DiscoverPage({
           <UnifiedCityMap
             venues={sortedVenues}
             events={tab === 'events' ? filteredEvents : []}
-            activeVenueSlug={activeVenueSlug}
+            activeVenueSlug={activeVenueSlug || activeEventObj?.venueSlug || null}
             cityLabel={city || undefined}
             onSelectVenue={selectVenueInPlace}
-            onSelectEvent={(ev) => navigate(`/venues/${ev.venueSlug}/events/${ev.slug}`)}
+            onSelectEvent={selectEventInPlace}
           />
         </div>
       )}
 
       {/* ═══════════════════════════════════════════════════════════════════════
-          DESKTOP GPU SLIDE-OVER VENUE DETAIL SHEET
+          DESKTOP GPU SLIDE-OVER VENUE / EVENT DETAIL SHEET
           - In Split / Map mode: flush at left-0 (clean 3-Pane: Filter | Sheet | Live Map!)
-          - In Grid mode (no map): sleek right-0 drawer with soft backdrop!
+          - In Grid mode (no map): centered modal-sheet for Events, sleek right drawer for Venues!
          ═══════════════════════════════════════════════════════════════════════ */}
-      {sheetSlug && (
+      {(sheetSlug || (eventVenueSlug && eventSlugOnly)) && (
         <>
           {workspaceView === 'grid' && (
             <button
               type="button"
               aria-label={L('Schließen')}
               onClick={closeVenueSheet}
-              className={`hidden lg:block absolute inset-0 z-20 bg-black/50 backdrop-blur-[2px] transition-opacity duration-300 cursor-pointer ${
+              className={`hidden lg:block absolute inset-0 z-20 bg-black/55 backdrop-blur-[2px] transition-opacity duration-300 cursor-pointer ${
                 sheetOpen ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'
               }`}
             />
           )}
 
-          <div
-            className={`hidden lg:block absolute inset-y-0 z-30 w-[520px] max-w-[90%] bg-white dark:bg-[#0B0B13] border-black/10 dark:border-white/[0.12] shadow-2xl shadow-black/60 transform-gpu transition-all duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
-              workspaceView === 'grid'
-                ? `right-0 border-l ${sheetOpen ? 'translate-x-0 opacity-100' : 'translate-x-full opacity-0'}`
-                : `left-0 border-r ${sheetOpen ? 'translate-x-0 opacity-100' : '-translate-x-8 opacity-0 pointer-events-none'}`
-            }`}
-          >
-            <VenueDetailSheet
-              slug={sheetSlug}
-              initialVenue={activeVenueObj}
-              onClose={closeVenueSheet}
-              showMobileInlineMap={false}
-            />
-          </div>
+          {eventVenueSlug && eventSlugOnly ? (
+            <div
+              className={`hidden lg:block absolute z-30 bg-white dark:bg-[#0B0B13] border-black/10 dark:border-white/[0.12] shadow-2xl shadow-black/60 transform-gpu transition-all duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+                workspaceView === 'grid'
+                  ? `inset-y-6 left-1/2 -translate-x-1/2 w-[720px] max-w-[92%] rounded-3xl border overflow-hidden ${
+                      sheetOpen ? 'opacity-100 scale-100' : 'opacity-0 scale-95 pointer-events-none'
+                    }`
+                  : `inset-y-0 left-0 w-[600px] xl:w-[640px] max-w-[90%] border-r ${
+                      sheetOpen ? 'translate-x-0 opacity-100' : '-translate-x-8 opacity-0 pointer-events-none'
+                    }`
+              }`}
+            >
+              <EventDetailSheet
+                venueSlug={eventVenueSlug}
+                eventSlug={eventSlugOnly}
+                initialEvent={activeEventObj}
+                onClose={closeVenueSheet}
+                onOpenVenue={selectVenueInPlace}
+                showMobileInlineMap={false}
+              />
+            </div>
+          ) : sheetSlug ? (
+            <div
+              className={`hidden lg:block absolute inset-y-0 z-30 w-[520px] max-w-[90%] bg-white dark:bg-[#0B0B13] border-black/10 dark:border-white/[0.12] shadow-2xl shadow-black/60 transform-gpu transition-all duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+                workspaceView === 'grid'
+                  ? `right-0 border-l ${sheetOpen ? 'translate-x-0 opacity-100' : 'translate-x-full opacity-0'}`
+                  : `left-0 border-r ${sheetOpen ? 'translate-x-0 opacity-100' : '-translate-x-8 opacity-0 pointer-events-none'}`
+              }`}
+            >
+              <VenueDetailSheet
+                slug={sheetSlug}
+                initialVenue={activeVenueObj}
+                onClose={closeVenueSheet}
+                showMobileInlineMap={false}
+              />
+            </div>
+          ) : null}
         </>
       )}
       </div>
 
       {/* ═══════════════════════════════════════════════════════════════════════
-          MOBILE NATIVE GPU SLIDE-UP VENUE DETAIL SHEET (60fps translate-y!)
+          MOBILE NATIVE GPU SLIDE-UP VENUE / EVENT DETAIL SHEET (60fps translate-y!)
          ═══════════════════════════════════════════════════════════════════════ */}
-      {sheetSlug && (
+      {(sheetSlug || (eventVenueSlug && eventSlugOnly)) && (
         <div
           className={`lg:hidden fixed inset-x-0 top-14 sm:top-16 bottom-0 z-[45] bg-white dark:bg-[#0B0B13] shadow-2xl transform-gpu transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
             sheetOpen ? 'translate-y-0' : 'translate-y-full'
           }`}
         >
-          <VenueDetailSheet
-            slug={sheetSlug}
-            initialVenue={activeVenueObj}
-            onClose={closeVenueSheet}
-            showMobileInlineMap={true}
-            onOpenFullMap={() => {
-              closeVenueSheet();
-              setWorkspaceView('map');
-            }}
-          />
+          {eventVenueSlug && eventSlugOnly ? (
+            <EventDetailSheet
+              venueSlug={eventVenueSlug}
+              eventSlug={eventSlugOnly}
+              initialEvent={activeEventObj}
+              onClose={closeVenueSheet}
+              onOpenVenue={selectVenueInPlace}
+              showMobileInlineMap={true}
+              onOpenFullMap={() => {
+                closeVenueSheet();
+                setWorkspaceView('map');
+              }}
+            />
+          ) : sheetSlug ? (
+            <VenueDetailSheet
+              slug={sheetSlug}
+              initialVenue={activeVenueObj}
+              onClose={closeVenueSheet}
+              showMobileInlineMap={true}
+              onOpenFullMap={() => {
+                closeVenueSheet();
+                setWorkspaceView('map');
+              }}
+            />
+          ) : null}
         </div>
       )}
 
@@ -2244,14 +2414,26 @@ export function DiscoverPage({
           <button
             type="button"
             aria-label={L('Schließen')}
-            onClick={() => setMobileSheet(null)}
-            className="flex-1 bg-black/65 backdrop-blur-xs cursor-pointer"
+            onClick={closeMobileSheet}
+            style={{ opacity: Math.max(0, 1 - sheetDragY / 360) }}
+            className="flex-1 bg-black/65 backdrop-blur-xs cursor-pointer transition-opacity duration-200"
           />
 
-          <div className="w-full max-h-[84vh] flex flex-col rounded-t-3xl bg-white dark:bg-[#0B0B13] border-t border-black/10 dark:border-white/12 shadow-[0_-16px_50px_rgba(0,0,0,0.65)] pb-[var(--safe-bottom)]">
-            {/* Drag Handle + Header */}
-            <div className="pt-2.5 pb-3 px-4 border-b border-black/6 dark:border-white/[0.07] shrink-0">
-              <div className="w-10 h-1 rounded-full bg-zinc-400/35 mx-auto mb-3" />
+          <div
+            style={{ transform: `translate3d(0, ${sheetDragY}px, 0)` }}
+            onTouchMove={handleSheetTouchMove}
+            onTouchEnd={handleSheetTouchEnd}
+            onTouchCancel={handleSheetTouchEnd}
+            className={`w-full max-h-[84vh] flex flex-col rounded-t-3xl bg-white dark:bg-[#0B0B13] border-t border-black/10 dark:border-white/12 shadow-[0_-16px_50px_rgba(0,0,0,0.65)] pb-[var(--safe-bottom)] will-change-transform ${
+              sheetDragging ? '' : 'transition-transform duration-200 ease-out'
+            }`}
+          >
+            {/* Drag Handle + Header (Swipe down to dismiss) */}
+            <div
+              onTouchStart={(e) => handleSheetTouchStart(e, true)}
+              className="pt-2.5 pb-3 px-4 border-b border-black/6 dark:border-white/[0.07] shrink-0 touch-none select-none"
+            >
+              <div className="w-11 h-1.5 rounded-full bg-zinc-400/40 mx-auto mb-3" />
               <div className="flex items-center justify-between gap-2">
                 <div className="inline-flex items-center p-0.5 rounded-full bg-black/[0.05] dark:bg-white/[0.06] border border-black/6 dark:border-white/[0.07]">
                   <button
@@ -2287,7 +2469,7 @@ export function DiscoverPage({
 
                 <button
                   type="button"
-                  onClick={() => setMobileSheet(null)}
+                  onClick={closeMobileSheet}
                   aria-label={L('Schließen')}
                   className="w-8 h-8 rounded-full bg-black/5 dark:bg-white/[0.08] flex items-center justify-center text-zinc-600 dark:text-zinc-300 cursor-pointer"
                 >
@@ -2296,8 +2478,12 @@ export function DiscoverPage({
               </div>
             </div>
 
-            {/* Scrollable Body */}
-            <div className="flex-1 overflow-y-auto px-4 py-4 space-y-5">
+            {/* Scrollable Body (Also supports pull-down when scrolled to top!) */}
+            <div
+              ref={sheetBodyRef}
+              onTouchStart={(e) => handleSheetTouchStart(e, false)}
+              className="flex-1 overflow-y-auto px-4 py-4 space-y-5 overscroll-contain"
+            >
               {mobileSheet === 'search' ? (
                 <>
                   {/* Live Search Input */}
@@ -2308,7 +2494,7 @@ export function DiscoverPage({
                       value={search}
                       onChange={(e) => setSearch(e.target.value)}
                       onKeyDown={(e) => {
-                        if (e.key === 'Enter') setMobileSheet(null);
+                        if (e.key === 'Enter') closeMobileSheet();
                       }}
                       placeholder={dc.searchPlaceholder}
                       className="w-full h-11 pl-10 pr-10 rounded-2xl bg-black/[0.04] dark:bg-white/[0.06] border border-black/10 dark:border-white/12 text-sm text-zinc-950 dark:text-white outline-none focus:border-violet-500"
@@ -2444,7 +2630,7 @@ export function DiscoverPage({
               )}
               <button
                 type="button"
-                onClick={() => setMobileSheet(null)}
+                onClick={closeMobileSheet}
                 className="flex-1 h-11 rounded-2xl bg-violet-600 hover:bg-violet-500 text-white text-sm font-semibold shadow-lg shadow-violet-600/25 cursor-pointer transition-colors"
               >
                 {totalCount} {L('Ergebnisse anzeigen')}
@@ -2453,6 +2639,13 @@ export function DiscoverPage({
           </div>
         </div>
       )}
+      {/* In-Place Table Reservation Modal (never breaks the Discover/Map flow!) */}
+      <ReserveModal
+        open={Boolean(reserveVenue)}
+        onClose={() => setReserveVenue(null)}
+        venueSlug={reserveVenue?.slug || null}
+        initialVenue={reserveVenue}
+      />
     </div>
   );
 }

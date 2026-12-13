@@ -61,7 +61,7 @@ export function ReservePage() {
           reservedTime,
           guestCount,
           durationMinutes: 150,
-          source: 'online',
+          source: 'app',
           contactName,
           contactEmail: contactEmail || undefined,
           contactPhone: contactPhone || undefined,

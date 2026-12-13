@@ -108,6 +108,10 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     location.pathname.startsWith('/venues/') ||
     location.pathname.startsWith('/clubs/') ||
     location.pathname.startsWith('/bars/');
+  const isAuthRoute =
+    location.pathname === '/login' ||
+    location.pathname === '/register' ||
+    location.pathname === '/apply';
   const isFullBleedPage = isMapFullscreen || isHome || isDiscoverRoute || isVenueDetailRoute;
 
   // Transparent header over Home Hero until user scrolls; fade in header search once past Hero search pill
@@ -844,14 +848,16 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         className={
           isFullBleedPage
             ? 'flex-1 w-full'
-            : 'flex-1 container-wide px-3 sm:px-6 lg:px-10 2xl:px-14 py-4 sm:py-6 lg:py-8'
+            : isAuthRoute
+              ? 'flex-1 flex items-center justify-center px-3 sm:px-6 py-4'
+              : 'flex-1 container-wide px-3 sm:px-6 lg:px-10 2xl:px-14 py-4 sm:py-6 lg:py-8'
         }
       >
         {children}
       </main>
 
-      {/* Editorial Footer (Omitted on full-viewport spatial app workspaces!) */}
-      {!isMapFullscreen && !isDiscoverRoute && !isVenueDetailRoute && (
+      {/* Editorial Footer (Omitted on full-viewport spatial app workspaces & auth screens!) */}
+      {!isMapFullscreen && !isDiscoverRoute && !isVenueDetailRoute && !isAuthRoute && (
         <footer className="hidden md:block border-t border-black/8 dark:border-white/[0.07] mt-16">
           <div className="container-wide px-4 sm:px-6 lg:px-10 2xl:px-14 py-10 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-zinc-500">
             <div className="flex items-center gap-3">

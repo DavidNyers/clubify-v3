@@ -43,6 +43,7 @@ import { useApp } from '../lib/context';
 import { hapticNotification, hapticTap } from '../lib/native';
 import { ClubifyLoader } from './ClubifyLogo';
 import { UnifiedCityMap } from './UnifiedCityMap';
+import { ReserveModal } from './ReserveModal';
 
 export interface VenueDetailResponse {
   venue: VenueListItemDTO;
@@ -113,6 +114,7 @@ export function VenueDetailSheet({
 
   // VIP Table / Bottle Booking Modal state
   const [selectedPkg, setSelectedPkg] = useState<BottlePackageDTO | null>(null);
+  const [reserveOpen, setReserveOpen] = useState(false);
   const [bookingDate, setBookingDate] = useState(() => {
     const d = new Date();
     d.setDate(d.getDate() + 1);
@@ -323,7 +325,7 @@ export function VenueDetailSheet({
 
   if (!data) return null;
 
-  const { venue, bottlePackages, tables, allianceBenefits, reviews, upcomingEvents } = data;
+  const { venue, bottlePackages, zones, tables, allianceBenefits, reviews, upcomingEvents } = data;
   const crowdLabel = t.ui.crowd[(venue.crowdLevel as keyof typeof t.ui.crowd) || 'chill'] || t.ui.crowd.chill;
   const waitShort = venue.waitMinutes > 0 ? `~${venue.waitMinutes} min` : t.homeExp.discover.noWaitShort;
   const localizedDesc = pickLocalized(venue.description, venue.translations, 'description', language);
@@ -509,13 +511,17 @@ export function VenueDetailSheet({
                     {t.venues.bottlePackages}
                   </h2>
                   {tables.length > 0 && (
-                    <Link
-                      to={`/reserve/${venue.slug}`}
-                      className="text-xs font-semibold text-violet-500 dark:text-violet-300 hover:underline inline-flex items-center gap-1"
+                    <button
+                      type="button"
+                      onClick={() => {
+                        hapticTap('light');
+                        setReserveOpen(true);
+                      }}
+                      className="text-xs font-semibold text-violet-500 dark:text-violet-300 hover:underline inline-flex items-center gap-1 cursor-pointer"
                     >
                       {L('Saalplan')} ({tables.length})
                       <ArrowRight className="w-3 h-3" />
-                    </Link>
+                    </button>
                   )}
                 </div>
 
@@ -975,13 +981,17 @@ export function VenueDetailSheet({
               </a>
             )}
             {!hasLoadedFull || tables.length > 0 ? (
-              <Link
-                to={`/reserve/${venue.slug}`}
-                className="h-10 px-4 sm:px-5 rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-xs sm:text-sm font-semibold inline-flex items-center gap-2 transition-colors shadow-lg shadow-violet-600/25 whitespace-nowrap"
+              <button
+                type="button"
+                onClick={() => {
+                  hapticTap('light');
+                  setReserveOpen(true);
+                }}
+                className="h-10 px-4 sm:px-5 rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-xs sm:text-sm font-semibold inline-flex items-center gap-2 transition-colors shadow-lg shadow-violet-600/25 whitespace-nowrap cursor-pointer"
               >
                 <Armchair className="w-4 h-4 shrink-0" />
                 {t.venues.reserveTable}
-              </Link>
+              </button>
             ) : bottlePackages.length > 0 ? (
               <button
                 type="button"
@@ -995,6 +1005,16 @@ export function VenueDetailSheet({
           </div>
         </div>
       </div>
+
+      {/* In-Place Table Reservation Modal */}
+      <ReserveModal
+        open={reserveOpen}
+        onClose={() => setReserveOpen(false)}
+        venueSlug={venue.slug}
+        initialVenue={venue}
+        initialZones={hasLoadedFull ? zones : undefined}
+        initialTables={hasLoadedFull ? tables : undefined}
+      />
 
       {/* Report Modal */}
       {reportTarget && (

@@ -130,6 +130,44 @@ tableRoutes.post('/venue/:venueId/reserve', async (c) => {
   const [venueRow] = await db.select().from(venues).where(eq(venues.id, venueId)).limit(1);
   if (!venueRow) return c.json({ error: 'Location nicht gefunden.' }, 404);
 
+  // Enforce opening days & opening hours for online guest reservations
+  if (parsed.data.source !== 'walk-in' && venueRow.openingHours) {
+    try {
+      const hours = JSON.parse(venueRow.openingHours) as Record<
+        string,
+        { open?: boolean; startTime?: string; endTime?: string }
+      >;
+      const dayKeys = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
+      const [y, m, d] = parsed.data.reservedDate.split('-').map(Number);
+      const dateObj = new Date(y, (m || 1) - 1, d || 1);
+      const sched = hours[dayKeys[dateObj.getDay()]];
+      if (sched && !sched.open) {
+        return c.json({ error: 'Die Location hat an diesem Tag geschlossen.' }, 400);
+      }
+      if (sched?.open && sched.startTime && sched.endTime) {
+        const toMin = (t: string) => {
+          const [hh, mm] = t.split(':').map(Number);
+          return (hh || 0) * 60 + (mm || 0);
+        };
+        const start = toMin(sched.startTime);
+        let end = toMin(sched.endTime);
+        let reqMin = toMin(parsed.data.reservedTime);
+        if (end <= start) {
+          end += 1440;
+          if (reqMin < start) reqMin += 1440;
+        }
+        if (reqMin < start || reqMin >= end) {
+          return c.json(
+            { error: `Reservierungen sind an diesem Tag nur zwischen ${sched.startTime} und ${sched.endTime} Uhr möglich.` },
+            400
+          );
+        }
+      }
+    } catch {
+      // ignore malformed JSON
+    }
+  }
+
   const [created] = await db
     .insert(reservations)
     .values({
