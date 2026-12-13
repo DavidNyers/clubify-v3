@@ -533,6 +533,8 @@ export function UnifiedCityMap({
   const followCameraRef = useRef(false);
   const hasAbsoluteCompassRef = useRef(false);
   const lastBearingUpdateRef = useRef(0);
+  const smoothedHeadingRef = useRef<number | null>(null);
+  const unwrappedConeDegRef = useRef<number>(0);
 
   const [routeMode, setRouteMode] = useState<RouteMode | null>(null);
   const [routeInfo, setRouteInfo] = useState<RouteInfo | null>(null);
@@ -616,31 +618,44 @@ export function UnifiedCityMap({
   useEffect(() => {
     if (compact || typeof window === 'undefined') return;
 
-    const applyHeading = (heading: number) => {
-      const normalized = ((heading % 360) + 360) % 360;
+    const applyHeading = (rawHeading: number) => {
+      const target = ((rawHeading % 360) + 360) % 360;
+      // Exponential angular low-pass filter (eliminates compass jitter & sudden jumps!)
+      if (smoothedHeadingRef.current == null) {
+        smoothedHeadingRef.current = target;
+      } else {
+        const shortestDelta = ((target - smoothedHeadingRef.current + 540) % 360) - 180;
+        if (Math.abs(shortestDelta) < 1.5) return; // Deadzone for rock-steady heading
+        smoothedHeadingRef.current = ((smoothedHeadingRef.current + shortestDelta * 0.18) % 360 + 360) % 360;
+      }
+
+      const normalized = smoothedHeadingRef.current;
       compassHeadingRef.current = normalized;
-      setCompassHeading(normalized);
 
       const map = mapRef.current;
       if (!map) return;
 
+      // Unwrap angle continuously so crossing 359° -> 1° NEVER spins backwards 358°!
       if (headingConeRef.current) {
-        const relDeg = normalized - map.getBearing();
+        const relTarget = ((normalized - map.getBearing()) % 360 + 360) % 360;
+        const curMod = ((unwrappedConeDegRef.current % 360) + 360) % 360;
+        const delta = ((relTarget - curMod + 540) % 360) - 180;
+        unwrappedConeDegRef.current += delta;
         headingConeRef.current.style.opacity = '1';
-        headingConeRef.current.style.transform = `rotate(${relDeg}deg)`;
+        headingConeRef.current.style.transform = `rotate(${unwrappedConeDegRef.current.toFixed(1)}deg)`;
       }
 
-      // Live Heading-Up map rotation when Follow Mode is active (throttled cleanly for 60fps smoothness)
+      // Live Heading-Up map rotation when Follow Mode is active (throttled cleanly for buttery smoothness)
       if (followCameraRef.current) {
         const now = performance.now();
-        if (now - lastBearingUpdateRef.current >= 140) {
+        if (now - lastBearingUpdateRef.current >= 180) {
           lastBearingUpdateRef.current = now;
           const currentBearing = ((map.getBearing() % 360) + 360) % 360;
           const diff = Math.abs(((normalized - currentBearing + 540) % 360) - 180);
-          if (diff >= 3) {
+          if (diff >= 4) {
             map.easeTo({
               bearing: normalized,
-              duration: 240,
+              duration: 320,
               easing: (t) => t,
             });
           }
@@ -1366,8 +1381,8 @@ export function UnifiedCityMap({
   }, [geojson, compact]);
 
   // 3. Pulsing User GPS Location Marker ("Du bist hier")
-  // Normal Map: Sky-blue dot + compass cone | Navigation Mode: Clubify 3D Glowing Navigation Arrow Puck!
-  const userMarkerNavStyleRef = useRef<boolean | null>(null);
+  // Normal Map: Sky-blue dot | Foot Nav: Clubify 3D Arrow Puck | Driving Nav: Sleek Top-Down Sports Car Puck!
+  const userMarkerNavStyleRef = useRef<string | null>(null);
   useEffect(() => {
     const map = mapRef.current;
     if (!map || compact) return;
@@ -1380,8 +1395,10 @@ export function UnifiedCityMap({
       return;
     }
 
-    // Recreate marker DOM when switching between normal dot and Navigation Arrow Puck
-    if (userMarkerRef.current && userMarkerNavStyleRef.current !== isNavMode) {
+    const styleKey = !isNavMode ? 'dot' : routeMode === 'driving' ? 'car' : 'foot';
+
+    // Recreate marker DOM when switching between normal dot, foot arrow puck, and driving car puck
+    if (userMarkerRef.current && userMarkerNavStyleRef.current !== styleKey) {
       userMarkerRef.current.remove();
       userMarkerRef.current = null;
       headingConeRef.current = null;
@@ -1390,21 +1407,59 @@ export function UnifiedCityMap({
     if (userMarkerRef.current) {
       userMarkerRef.current.setLngLat([effectiveGps.lng, effectiveGps.lat]);
     } else {
-      userMarkerNavStyleRef.current = isNavMode;
+      userMarkerNavStyleRef.current = styleKey;
       const wrap = document.createElement('div');
       wrap.className = 'relative flex items-center justify-center pointer-events-none z-20';
 
-      if (isNavMode) {
-        // Clubify Signature 3D Glowing Navigation Arrow Puck (rotates live with compass / GPS heading!)
+      if (styleKey === 'car') {
+        // Driving Mode: Sleek Top-Down Obsidian & Violet Sports Car Silhouette with subtle headlight cone!
         const aura = document.createElement('span');
-        aura.className = 'absolute w-16 h-16 rounded-full bg-violet-500/25 animate-ping';
+        aura.className = 'absolute w-14 h-14 rounded-full bg-violet-500/20 blur-[3px]';
+
+        const puck = document.createElement('div');
+        puck.className = 'relative w-12 h-12 flex items-center justify-center transition-transform duration-300 ease-out';
+        const initialHeading = effectiveGps.heading ?? 0;
+        unwrappedConeDegRef.current = initialHeading - map.getBearing();
+        puck.style.transform = `rotate(${unwrappedConeDegRef.current}deg)`;
+        puck.innerHTML = `
+          <svg viewBox="0 0 64 64" class="w-12 h-12 overflow-visible drop-shadow-[0_6px_14px_rgba(139,92,246,0.75)]">
+            <defs>
+              <linearGradient id="clubify-car-body" x1="0%" y1="0%" x2="0%" y2="100%">
+                <stop offset="0%" stop-color="#c4b5fd" />
+                <stop offset="50%" stop-color="#7c3aed" />
+                <stop offset="100%" stop-color="#3b0764" />
+              </linearGradient>
+              <radialGradient id="clubify-headlights" cx="50%" cy="100%" r="90%">
+                <stop offset="0%" stop-color="#e0f2fe" stop-opacity="0.65" />
+                <stop offset="100%" stop-color="#38bdf8" stop-opacity="0" />
+              </radialGradient>
+            </defs>
+            <path d="M22 14 L12 -18 L52 -18 L42 14 Z" fill="url(#clubify-headlights)" />
+            <rect x="20" y="12" width="24" height="40" rx="10" fill="url(#clubify-car-body)" stroke="#ffffff" stroke-width="2.2" />
+            <path d="M24 23 Q32 19 40 23 L39 31 Q32 29 25 31 Z" fill="#09090f" opacity="0.85" />
+            <path d="M25 39 Q32 41 39 39 L38 45 Q32 47 26 45 Z" fill="#09090f" opacity="0.7" />
+            <rect x="23" y="13" width="4.5" height="2.2" rx="1" fill="#ffffff" />
+            <rect x="36.5" y="13" width="4.5" height="2.2" rx="1" fill="#ffffff" />
+            <rect x="23" y="49" width="5" height="2" rx="1" fill="#f43f5e" />
+            <rect x="36" y="49" width="5" height="2" rx="1" fill="#f43f5e" />
+          </svg>
+        `;
+        headingConeRef.current = puck;
+
+        wrap.appendChild(aura);
+        wrap.appendChild(puck);
+      } else if (styleKey === 'foot') {
+        // Walking Mode: Clubify Signature 3D Glowing Navigation Arrow Puck (buttery smooth rotation!)
+        const aura = document.createElement('span');
+        aura.className = 'absolute w-16 h-16 rounded-full bg-violet-500/20 animate-ping';
         const halo = document.createElement('span');
         halo.className = 'absolute w-12 h-12 rounded-full bg-violet-500/20 blur-[2px]';
 
         const puck = document.createElement('div');
-        puck.className = 'relative w-12 h-12 flex items-center justify-center transition-transform duration-150';
+        puck.className = 'relative w-12 h-12 flex items-center justify-center transition-transform duration-300 ease-out';
         const initialHeading = effectiveGps.heading ?? 0;
-        puck.style.transform = `rotate(${initialHeading - map.getBearing()}deg)`;
+        unwrappedConeDegRef.current = initialHeading - map.getBearing();
+        puck.style.transform = `rotate(${unwrappedConeDegRef.current}deg)`;
         puck.innerHTML = `
           <svg viewBox="0 0 64 64" class="w-12 h-12 overflow-visible drop-shadow-[0_6px_14px_rgba(139,92,246,0.75)]">
             <defs>
@@ -1496,7 +1551,7 @@ export function UnifiedCityMap({
         });
       }
     }
-  }, [effectiveGps?.lat, effectiveGps?.lng, compact, leftInsetPx, mapReadyTick, isNavMode]);
+  }, [effectiveGps?.lat, effectiveGps?.lng, compact, leftInsetPx, mapReadyTick, isNavMode, routeMode]);
 
   // 4. In-App Live Route (Real FOSSGIS OSRM Pedestrian & Car Profiles + Turn-by-Turn Steps)
   useEffect(() => {
@@ -2789,91 +2844,22 @@ export function UnifiedCityMap({
                           {tp('Öffis')}
                         </a>
 
-                        {/* Uber / Bolt / Taxi Ride Popover */}
+                        {/* Taxi / Uber / Bolt Toggle Button (expands cleanly INLINE inside the bottom card — zero ugly floating popup!) */}
                         {hasAnyMobilityPartner && (
-                          <div className="relative">
-                            {rideMenuOpen && (
-                              <div className="absolute bottom-11 right-0 w-56 max-w-[calc(100vw-2rem)] rounded-2xl bg-zinc-950/98 backdrop-blur-2xl border border-white/15 p-2.5 shadow-2xl shadow-black/85 space-y-1.5 z-40">
-                                <div className="px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-zinc-500">
-                                  {tp('Fahrt buchen')}
-                                </div>
-                                {(mobilityConfig ? mobilityConfig.uberEnabled : true) && (
-                                  <a
-                                    href={uberUrl}
-                                    target="_blank"
-                                    rel="noreferrer"
-                                    onClick={() => {
-                                      trackMobilityClick('uber');
-                                      setRideMenuOpen(false);
-                                    }}
-                                    className="w-full px-3 py-2 rounded-xl bg-white/[0.05] hover:bg-white/[0.12] text-xs font-semibold text-white flex items-center justify-between transition-colors"
-                                  >
-                                    <span>Uber</span>
-                                    <ExternalLink className="w-3.5 h-3.5 text-zinc-400" />
-                                  </a>
-                                )}
-                                {(mobilityConfig ? mobilityConfig.boltEnabled : true) && (
-                                  <div className="space-y-1">
-                                    <a
-                                      href={boltUrl}
-                                      target="_blank"
-                                      rel="noreferrer"
-                                      onClick={() => {
-                                        trackMobilityClick('bolt');
-                                        setRideMenuOpen(false);
-                                      }}
-                                      className="w-full px-3 py-2 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/25 text-xs font-semibold text-emerald-300 flex items-center justify-between transition-colors"
-                                    >
-                                      <span>Bolt</span>
-                                      <ExternalLink className="w-3.5 h-3.5" />
-                                    </a>
-                                    {mobilityConfig?.boltPromoCode && (
-                                      <button
-                                        type="button"
-                                        onClick={() => {
-                                          navigator.clipboard?.writeText(mobilityConfig.boltPromoCode);
-                                          toast(tp('Promo-Code kopiert!'), 'success');
-                                        }}
-                                        className="w-full px-2.5 py-1 rounded-lg bg-emerald-500/10 text-[10px] font-mono text-emerald-300 hover:bg-emerald-500/20 text-left cursor-pointer"
-                                      >
-                                        Code: {mobilityConfig.boltPromoCode}
-                                      </button>
-                                    )}
-                                  </div>
-                                )}
-                                {mobilityConfig?.taxiEnabled && (
-                                  <a
-                                    href={mobilityConfig.taxiUrl || 'tel:+43140100'}
-                                    target={mobilityConfig.taxiUrl?.startsWith('http') ? '_blank' : undefined}
-                                    rel="noreferrer"
-                                    onClick={() => {
-                                      trackMobilityClick('taxi');
-                                      setRideMenuOpen(false);
-                                    }}
-                                    className="w-full px-3 py-2 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/25 text-xs font-semibold text-amber-300 flex items-center justify-between transition-colors"
-                                  >
-                                    <span>{mobilityConfig.taxiLabel || 'Taxi'}</span>
-                                    <ExternalLink className="w-3.5 h-3.5" />
-                                  </a>
-                                )}
-                              </div>
-                            )}
-
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setAudioMenuOpen(false);
-                                setRideMenuOpen((v) => !v);
-                              }}
-                              className={`px-2.5 py-1.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer ${
-                                rideMenuOpen
-                                  ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/35'
-                                  : 'text-zinc-300 hover:bg-white/10 hover:text-white'
-                              }`}
-                            >
-                              {tp('Fahrt')}
-                            </button>
-                          </div>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setAudioMenuOpen(false);
+                              setRideMenuOpen((v) => !v);
+                            }}
+                            className={`px-2.5 py-1.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer ${
+                              rideMenuOpen
+                                ? 'bg-amber-500/20 text-amber-300 border border-amber-400/35'
+                                : 'text-zinc-300 hover:bg-white/10 hover:text-white'
+                            }`}
+                          >
+                            {tp('Taxi')}
+                          </button>
                         )}
                       </div>
 
@@ -3008,6 +2994,69 @@ export function UnifiedCityMap({
                         </button>
                       </div>
                     </div>
+
+                    {/* Inline Taxi / Uber / Bolt Row (expands cleanly INSIDE the bottom card — never blocks the map!) */}
+                    {rideMenuOpen && hasAnyMobilityPartner && (
+                      <div className="pt-2 border-t border-white/10 flex flex-wrap items-center gap-1.5">
+                        {(mobilityConfig ? mobilityConfig.uberEnabled : true) && (
+                          <a
+                            href={uberUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                            onClick={() => {
+                              trackMobilityClick('uber');
+                              setRideMenuOpen(false);
+                            }}
+                            className="flex-1 min-w-[90px] px-3 py-2 rounded-xl bg-white/[0.06] hover:bg-white/[0.14] border border-white/10 text-xs font-semibold text-white flex items-center justify-center gap-1.5 transition-colors"
+                          >
+                            <span>Uber</span>
+                            <ExternalLink className="w-3 h-3 text-zinc-400" />
+                          </a>
+                        )}
+                        {(mobilityConfig ? mobilityConfig.boltEnabled : true) && (
+                          <a
+                            href={boltUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                            onClick={() => {
+                              trackMobilityClick('bolt');
+                              setRideMenuOpen(false);
+                            }}
+                            className="flex-1 min-w-[90px] px-3 py-2 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/25 text-xs font-semibold text-emerald-300 flex items-center justify-center gap-1.5 transition-colors"
+                          >
+                            <span>Bolt</span>
+                            <ExternalLink className="w-3 h-3" />
+                          </a>
+                        )}
+                        {mobilityConfig?.taxiEnabled && (
+                          <a
+                            href={mobilityConfig.taxiUrl || 'tel:+43140100'}
+                            target={mobilityConfig.taxiUrl?.startsWith('http') ? '_blank' : undefined}
+                            rel="noreferrer"
+                            onClick={() => {
+                              trackMobilityClick('taxi');
+                              setRideMenuOpen(false);
+                            }}
+                            className="flex-1 min-w-[100px] px-3 py-2 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/25 text-xs font-semibold text-amber-300 flex items-center justify-center gap-1.5 transition-colors"
+                          >
+                            <span className="truncate">{mobilityConfig.taxiLabel || 'Taxi'}</span>
+                            <ExternalLink className="w-3 h-3 shrink-0" />
+                          </a>
+                        )}
+                        {mobilityConfig?.boltEnabled && mobilityConfig?.boltPromoCode && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              navigator.clipboard?.writeText(mobilityConfig.boltPromoCode);
+                              toast(tp('Promo-Code kopiert!'), 'success');
+                            }}
+                            className="w-full px-2.5 py-1.5 rounded-lg bg-emerald-500/10 border border-emerald-500/20 text-[11px] font-mono text-emerald-300 hover:bg-emerald-500/20 text-center cursor-pointer"
+                          >
+                            Bolt Code: {mobilityConfig.boltPromoCode}
+                          </button>
+                        )}
+                      </div>
+                    )}
                   </div>
                 </div>
               ) : (
