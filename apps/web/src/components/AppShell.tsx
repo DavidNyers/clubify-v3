@@ -241,8 +241,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               </span>
             </Link>
 
-            {/* Global City Selector Pill (hidden over Home Hero where the Hero search already has it!) */}
-            <div className={`relative ${isHome && !scrolled ? 'hidden md:block' : ''}`}>
+            {/* Global City Selector Pill (Desktop md+ — Mobile uses Home Hero & Discover Filter!) */}
+            <div className="relative hidden md:block">
               <button
                 type="button"
                 onClick={() => {
@@ -546,15 +546,15 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                   </Link>
                 )}
 
-                {/* Partner / Admin Cockpit CTA */}
+                {/* Partner / Admin Cockpit CTA (Desktop md+ — Mobile already has Cockpit in the bottom Dock!) */}
                 {hasDash && (
                   <Link
                     to={getRoleDashboardPath(user.role)}
                     aria-label="Cockpit öffnen"
-                    className="h-9 px-2.5 sm:px-3.5 rounded-full bg-violet-600 hover:bg-violet-500 text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors shadow-sm shadow-violet-600/25"
+                    className="hidden md:inline-flex h-9 px-3.5 rounded-full bg-violet-600 hover:bg-violet-500 text-white text-xs font-semibold items-center gap-1.5 transition-colors shadow-sm shadow-violet-600/25"
                   >
                     <LayoutDashboard className="w-3.5 h-3.5" />
-                    <span className="hidden sm:inline">
+                    <span>
                       {user.role === 'admin'
                         ? t.ui.nav.adminConsole
                         : user.role === 'club_owner'

@@ -390,20 +390,20 @@ export function TicketsPage() {
             <p className="text-xs sm:text-sm text-zinc-500">{t.tickets.subtitle}</p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-col sm:flex-row sm:items-center gap-2.5 w-full lg:w-auto">
             {/* Search */}
-            <div className="relative flex-1 sm:flex-none sm:w-56">
+            <div className="relative w-full sm:w-56">
               <Search className="w-3.5 h-3.5 text-zinc-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 placeholder={L('Ticket oder Club suchen...')}
-                className="w-full pl-8 pr-3 py-1.5 rounded-full bg-white dark:bg-[#0F0F18] border border-black/10 dark:border-white/[0.09] text-xs outline-none focus:border-violet-500/60"
+                className="w-full h-9 pl-8 pr-3 rounded-full bg-white dark:bg-[#0F0F18] border border-black/10 dark:border-white/[0.09] text-xs outline-none focus:border-violet-500/60"
               />
             </div>
 
             {/* Filter Pills */}
-            <div className="inline-flex items-center p-0.5 rounded-full bg-black/[0.04] dark:bg-white/[0.05] border border-black/8 dark:border-white/[0.08]">
+            <div className="grid grid-cols-4 sm:inline-flex items-center p-0.5 rounded-full bg-black/[0.04] dark:bg-white/[0.05] border border-black/8 dark:border-white/[0.08]">
               {(
                 [
                   { id: 'all' as TicketFilter, label: L('Alle'), count: counts.all },
