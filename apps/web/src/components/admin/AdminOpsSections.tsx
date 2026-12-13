@@ -16,6 +16,7 @@ import {
   Server,
   Users,
   TrendingUp,
+  Car,
 } from 'lucide-react';
 import { formatEur, type UserRole } from '@clubify/shared';
 import { useApp } from '../../lib/context';
@@ -685,7 +686,7 @@ export function AdminSettingsSection({
   const st = t.admin.settings;
   const c = t.admin.common;
 
-  const [tab, setTab] = useState<'general' | 'flags' | 'integrations' | 'broadcast'>('general');
+  const [tab, setTab] = useState<'general' | 'flags' | 'mobility' | 'integrations' | 'broadcast'>('general');
 
   return (
     <div className="flex-1 min-h-0 flex flex-col gap-3">
@@ -696,6 +697,7 @@ export function AdminSettingsSection({
           [
             { id: 'general', label: st.tabGeneral, icon: Sliders },
             { id: 'flags', label: st.tabFlags, icon: Shield },
+            { id: 'mobility', label: 'Mobility & Affiliate', icon: Car },
             { id: 'integrations', label: st.tabIntegrations, icon: Server },
             { id: 'broadcast', label: `${st.tabBroadcast} (${broadcastHistory.length})`, icon: Megaphone },
           ] as const
@@ -778,6 +780,166 @@ export function AdminSettingsSection({
             {st.saveSettings}
           </button>
         </div>
+      )}
+
+      {tab === 'mobility' && (
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            onSaveSettings();
+          }}
+          className="space-y-4 max-w-3xl"
+        >
+          {/* Live Click KPIs */}
+          <div className="grid grid-cols-3 gap-3">
+            <div className="glass-card rounded-2xl p-4">
+              <div className="text-[11px] font-bold uppercase text-zinc-500">Uber Klicks</div>
+              <div className="text-2xl font-black mt-1 text-white">{platForm.uberClicks ?? 0}</div>
+            </div>
+            <div className="glass-card rounded-2xl p-4">
+              <div className="text-[11px] font-bold uppercase text-zinc-500">Bolt Klicks</div>
+              <div className="text-2xl font-black mt-1 text-emerald-400">{platForm.boltClicks ?? 0}</div>
+            </div>
+            <div className="glass-card rounded-2xl p-4">
+              <div className="text-[11px] font-bold uppercase text-zinc-500">Taxi Klicks</div>
+              <div className="text-2xl font-black mt-1 text-amber-400">{platForm.taxiClicks ?? 0}</div>
+            </div>
+          </div>
+
+          {/* Uber Card */}
+          <div className="glass-card rounded-2xl p-5 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <div className="text-sm font-bold">Uber Affiliate / Deep-Link</div>
+                <div className="text-xs text-zinc-500">
+                  Ziel-Lokal wird automatisch vorausgefüllt. Optional Impact/Uber Client-ID oder Tracking-URL hinterlegen.
+                </div>
+              </div>
+              <input
+                type="checkbox"
+                checked={platForm.uberEnabled !== false}
+                onChange={(e) => setPlatForm((p) => ({ ...p, uberEnabled: e.target.checked }))}
+                className="w-5 h-5 accent-violet-600 cursor-pointer shrink-0"
+              />
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-[11px] font-bold uppercase text-zinc-500 mb-1">
+                  Uber Client ID (optional)
+                </label>
+                <input
+                  value={platForm.uberClientId || ''}
+                  onChange={(e) => setPlatForm((p) => ({ ...p, uberClientId: e.target.value }))}
+                  placeholder="z.B. clubify_at_partner"
+                  className="w-full px-3.5 py-2 rounded-xl bg-white dark:bg-black/40 border border-black/10 dark:border-white/10 text-xs"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-bold uppercase text-zinc-500 mb-1">
+                  Custom Affiliate URL (optional)
+                </label>
+                <input
+                  value={platForm.uberAffiliateUrl || ''}
+                  onChange={(e) => setPlatForm((p) => ({ ...p, uberAffiliateUrl: e.target.value }))}
+                  placeholder="https://m.uber.com/... (überschreibt Standard-Link)"
+                  className="w-full px-3.5 py-2 rounded-xl bg-white dark:bg-black/40 border border-black/10 dark:border-white/10 text-xs"
+                />
+              </div>
+            </div>
+          </div>
+
+          {/* Bolt Card */}
+          <div className="glass-card rounded-2xl p-5 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <div className="text-sm font-bold">Bolt Partner & Promo-Code</div>
+                <div className="text-xs text-zinc-500">
+                  Öffnet Bolt mit Zielkoordinaten oder deinem Partner-Link + optionalem Promo-Code-Badge im Navi.
+                </div>
+              </div>
+              <input
+                type="checkbox"
+                checked={platForm.boltEnabled !== false}
+                onChange={(e) => setPlatForm((p) => ({ ...p, boltEnabled: e.target.checked }))}
+                className="w-5 h-5 accent-violet-600 cursor-pointer shrink-0"
+              />
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-[11px] font-bold uppercase text-zinc-500 mb-1">
+                  Bolt Partner / Affiliate URL (optional)
+                </label>
+                <input
+                  value={platForm.boltAffiliateUrl || ''}
+                  onChange={(e) => setPlatForm((p) => ({ ...p, boltAffiliateUrl: e.target.value }))}
+                  placeholder="https://bolt.eu/... (leer = direkter App-Deep-Link)"
+                  className="w-full px-3.5 py-2 rounded-xl bg-white dark:bg-black/40 border border-black/10 dark:border-white/10 text-xs"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-bold uppercase text-zinc-500 mb-1">
+                  Bolt Promo-Code (optional)
+                </label>
+                <input
+                  value={platForm.boltPromoCode || ''}
+                  onChange={(e) => setPlatForm((p) => ({ ...p, boltPromoCode: e.target.value }))}
+                  placeholder="z.B. CLUBIFY10"
+                  className="w-full px-3.5 py-2 rounded-xl bg-white dark:bg-black/40 border border-black/10 dark:border-white/10 text-xs font-mono"
+                />
+              </div>
+            </div>
+          </div>
+
+          {/* Local Taxi Partner Card */}
+          <div className="glass-card rounded-2xl p-5 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <div className="text-sm font-bold">Lokaler Taxi-Partner (z. B. Taxi 40100 / FREE NOW)</div>
+                <div className="text-xs text-zinc-500">
+                  Ideal für fixe Placement-Deals in Wien, Graz, Salzburg oder München.
+                </div>
+              </div>
+              <input
+                type="checkbox"
+                checked={Boolean(platForm.taxiEnabled)}
+                onChange={(e) => setPlatForm((p) => ({ ...p, taxiEnabled: e.target.checked }))}
+                className="w-5 h-5 accent-violet-600 cursor-pointer shrink-0"
+              />
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-[11px] font-bold uppercase text-zinc-500 mb-1">
+                  Button-Name
+                </label>
+                <input
+                  value={platForm.taxiLabel || ''}
+                  onChange={(e) => setPlatForm((p) => ({ ...p, taxiLabel: e.target.value }))}
+                  placeholder="Taxi 40100"
+                  className="w-full px-3.5 py-2 rounded-xl bg-white dark:bg-black/40 border border-black/10 dark:border-white/10 text-xs"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-bold uppercase text-zinc-500 mb-1">
+                  Link oder Telefon (tel:+43...)
+                </label>
+                <input
+                  value={platForm.taxiUrl || ''}
+                  onChange={(e) => setPlatForm((p) => ({ ...p, taxiUrl: e.target.value }))}
+                  placeholder="tel:+43140100 oder https://..."
+                  className="w-full px-3.5 py-2 rounded-xl bg-white dark:bg-black/40 border border-black/10 dark:border-white/10 text-xs"
+                />
+              </div>
+            </div>
+          </div>
+
+          <button
+            type="submit"
+            disabled={savingSettings}
+            className="px-6 py-2.5 rounded-xl club-gradient text-white text-xs font-bold cursor-pointer"
+          >
+            {st.saveSettings}
+          </button>
+        </form>
       )}
 
       {tab === 'integrations' && (

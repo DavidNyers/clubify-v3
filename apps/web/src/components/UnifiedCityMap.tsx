@@ -1,22 +1,29 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
+import { useQuery } from '@tanstack/react-query';
 import * as maplibregl from 'maplibre-gl';
 import maplibreWorkerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?url';
 import {
   ArrowUp,
   Car,
+  CheckCircle2,
   ChevronDown,
   ChevronUp,
   CornerUpLeft,
   CornerUpRight,
+  ExternalLink,
   Flag,
   Footprints,
   Loader2,
   LocateFixed,
+  Map as MapIcon,
   MapPin,
   Minus,
   Navigation,
   Plus,
+  QrCode,
   RotateCcw,
+  Share2,
   Sparkles,
   Star,
   TrainFront,
@@ -30,6 +37,7 @@ import {
   type EventDTO,
   type VenueListItemDTO,
 } from '@clubify/shared';
+import { apiFetch } from '../lib/api';
 import { CITY_COORDS, haversineKm, useApp } from '../lib/context';
 import { hapticNotification, hapticTap } from '../lib/native';
 
@@ -279,8 +287,27 @@ export function UnifiedCityMap({
   onSelectVenue,
   onSelectEvent,
 }: UnifiedCityMapProps) {
-  const { theme, t, language, userCoords, locating, detectNearMe } = useApp();
+  const { theme, t, language, userCoords, locating, detectNearMe, toast } = useApp();
+  const navigate = useNavigate();
   const tp = useCallback((s: string) => localizeClubifyPhrase(s, language), [language]);
+
+  const { data: mobilityConfig } = useQuery({
+    queryKey: ['mobility-partners'],
+    queryFn: () =>
+      apiFetch<{
+        uberEnabled: boolean;
+        uberClientId: string;
+        uberAffiliateUrl: string;
+        boltEnabled: boolean;
+        boltAffiliateUrl: string;
+        boltPromoCode: string;
+        taxiEnabled: boolean;
+        taxiLabel: string;
+        taxiUrl: string;
+      }>('/api/v1/public/mobility-partners'),
+    staleTime: 5 * 60_000,
+    enabled: !compact,
+  });
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
@@ -334,6 +361,8 @@ export function UnifiedCityMap({
     }
   });
   const [audioMenuOpen, setAudioMenuOpen] = useState(false);
+  const [rideMenuOpen, setRideMenuOpen] = useState(false);
+  const routeCoordsRef = useRef<Array<[number, number]>>([]);
   const [rerouteTick, setRerouteTick] = useState(0);
   const [is3D, setIs3D] = useState(false);
   const [hoveredPin, setHoveredPin] = useState<HoveredPinState | null>(null);
@@ -468,6 +497,36 @@ export function UnifiedCityMap({
       setStepsExpanded(false);
     }
   }, [activeVenueSlug, autoRouteTick]);
+
+  // Keep phone screen awake during active Fullscreen Navigation Mode (Screen Wake Lock API)
+  useEffect(() => {
+    if (!isNavMode || typeof navigator === 'undefined' || !('wakeLock' in navigator)) return;
+    let sentinel: any = null;
+    let cancelled = false;
+
+    const acquire = async () => {
+      try {
+        sentinel = await (navigator as any).wakeLock.request('screen');
+        if (cancelled && sentinel) {
+          sentinel.release().catch(() => {});
+        }
+      } catch {
+        // Wake Lock not permitted or low battery — silently ignore
+      }
+    };
+
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible' && !cancelled) acquire();
+    };
+
+    acquire();
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      cancelled = true;
+      document.removeEventListener('visibilitychange', onVisibility);
+      sentinel?.release?.().catch(() => {});
+    };
+  }, [isNavMode]);
 
   // Resize MapLibre smoothly & hide distracting club/bar pins/clusters during Navigation Mode
   useEffect(() => {
@@ -1156,6 +1215,7 @@ export function UnifiedCityMap({
           ],
         };
         src?.setData(feature);
+        routeCoordsRef.current = route.geometry.coordinates;
 
         const rawSteps: any[] = route.legs?.[0]?.steps || [];
         const parsedSteps: NavStep[] = rawSteps
@@ -1215,6 +1275,7 @@ export function UnifiedCityMap({
             },
           ],
         });
+        routeCoordsRef.current = straightCoords;
         const distKm = Math.max(
           0.1,
           Math.round(haversineKm(startLat, startLng, activeVenue.lat!, activeVenue.lng!) * 10) / 10
@@ -1421,6 +1482,7 @@ export function UnifiedCityMap({
     setStepsExpanded(false);
     setVoiceEnabled(false);
     setAudioMenuOpen(false);
+    setRideMenuOpen(false);
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
       window.speechSynthesis.cancel();
     }
@@ -1430,6 +1492,99 @@ export function UnifiedCityMap({
     }
     onClearRoute?.();
   };
+
+  const handleShowRouteOverview = () => {
+    const map = mapRef.current;
+    if (!map) return;
+    setFollowCamera(false);
+    setIs3D(false);
+    const coords = routeCoordsRef.current;
+    if (coords.length >= 2) {
+      const bounds = new maplibregl.LngLatBounds();
+      for (const c of coords) bounds.extend(c);
+      map.fitBounds(bounds, {
+        padding: { top: 135, bottom: 185, left: 48, right: 56 },
+        pitch: 0,
+        bearing: 0,
+        maxZoom: 16,
+        duration: 600,
+      });
+    } else if (activeVenue?.lat != null && activeVenue?.lng != null) {
+      map.easeTo({
+        center: [activeVenue.lng, activeVenue.lat],
+        zoom: 14.5,
+        pitch: 0,
+        bearing: 0,
+        duration: 500,
+      });
+    }
+  };
+
+  const trackMobilityClick = (provider: 'uber' | 'bolt' | 'taxi') => {
+    apiFetch('/api/v1/public/mobility-partners/click', {
+      method: 'POST',
+      body: JSON.stringify({ provider }),
+    }).catch(() => {});
+  };
+
+  const handleShareEta = async () => {
+    if (!activeVenue || !routeInfo) return;
+    hapticTap('light');
+    const text =
+      language === 'en'
+        ? `On my way to ${activeVenue.name} — ~${routeInfo.durationMin} min (ETA ${arrivalTimeLabel}) via Clubify`
+        : `Bin in ~${routeInfo.durationMin} min bei ${activeVenue.name} (Ankunft ${arrivalTimeLabel}) – via Clubify`;
+    if (typeof navigator !== 'undefined' && navigator.share) {
+      try {
+        await navigator.share({ title: activeVenue.name, text });
+        return;
+      } catch {
+        // User cancelled or share unavailable — fall through to clipboard
+      }
+    }
+    try {
+      await navigator.clipboard.writeText(text);
+      toast(tp('Ankunftszeit kopiert!'), 'success');
+    } catch {
+      toast(text, 'info');
+    }
+  };
+
+  const hasAnyMobilityPartner = Boolean(
+    mobilityConfig
+      ? mobilityConfig.uberEnabled || mobilityConfig.boltEnabled || mobilityConfig.taxiEnabled
+      : true
+  );
+
+  const uberUrl = useMemo(() => {
+    if (!activeVenue || activeVenue.lat == null || activeVenue.lng == null) return '#';
+    if (mobilityConfig?.uberAffiliateUrl) return mobilityConfig.uberAffiliateUrl;
+    const params = new URLSearchParams({
+      action: 'setPickup',
+      pickup: 'my_location',
+      'dropoff[latitude]': String(activeVenue.lat),
+      'dropoff[longitude]': String(activeVenue.lng),
+      'dropoff[nickname]': activeVenue.name,
+      'dropoff[formatted_address]': [activeVenue.address, activeVenue.city].filter(Boolean).join(', '),
+    });
+    if (mobilityConfig?.uberClientId) params.set('client_id', mobilityConfig.uberClientId);
+    return `https://m.uber.com/ul/?${params.toString()}`;
+  }, [activeVenue, mobilityConfig]);
+
+  const boltUrl = useMemo(() => {
+    if (!activeVenue || activeVenue.lat == null || activeVenue.lng == null) return '#';
+    if (mobilityConfig?.boltAffiliateUrl) return mobilityConfig.boltAffiliateUrl;
+    return `https://m.bolt.eu/ride?destination_lat=${activeVenue.lat}&destination_lng=${activeVenue.lng}&destination_name=${encodeURIComponent(activeVenue.name)}`;
+  }, [activeVenue, mobilityConfig]);
+
+  const isArrivedAtVenue = useMemo(() => {
+    if (!isNavMode || !activeVenue || activeVenue.lat == null || activeVenue.lng == null) return false;
+    if (routeInfo?.steps?.[activeStepIdx]?.type === 'arrive') return true;
+    if (effectiveGps) {
+      return haversineKm(effectiveGps.lat, effectiveGps.lng, activeVenue.lat, activeVenue.lng) * 1000 <= 55;
+    }
+    return false;
+  }, [isNavMode, activeVenue, routeInfo?.steps, activeStepIdx, effectiveGps]);
 
   const pointCount = isEventsMode ? events.length : venues.length;
 
@@ -1769,17 +1924,72 @@ export function UnifiedCityMap({
             <>
               {isNavMode ? (
                 <div className="absolute inset-x-3 bottom-[max(0.75rem,var(--safe-bottom))] sm:inset-x-auto sm:left-1/2 sm:-translate-x-1/2 sm:w-[440px] sm:bottom-5 z-30 flex flex-col gap-2">
-                  {/* Recenter Pill if user dragged away during live GPS follow */}
-                  {effectiveGps && !followCamera && (
+                  {/* Arrival Banner (< 50m from venue door!) */}
+                  {isArrivedAtVenue && (
+                    <div className="rounded-2xl bg-emerald-950/95 backdrop-blur-2xl border border-emerald-400/40 p-3 shadow-2xl flex items-center justify-between gap-2.5">
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <span className="w-9 h-9 rounded-xl bg-emerald-500/20 text-emerald-300 flex items-center justify-center shrink-0">
+                          <CheckCircle2 className="w-5 h-5" />
+                        </span>
+                        <div className="min-w-0">
+                          <div className="text-xs font-bold text-emerald-200">{tp('Angekommen!')}</div>
+                          <div className="text-[11px] text-emerald-100/80 truncate">
+                            {activeVenue.name} ·{' '}
+                            {activeVenue.waitMinutes > 0
+                              ? `~${activeVenue.waitMinutes} min`
+                              : t.homeExp.discover.noWaitShort}
+                          </div>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          handleExitNavigation();
+                          navigate('/tickets');
+                        }}
+                        className="px-3 py-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-zinc-950 text-xs font-bold inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
+                      >
+                        <QrCode className="w-3.5 h-3.5" />
+                        {tp('QR-Pass öffnen')}
+                      </button>
+                    </div>
+                  )}
+
+                  {/* Quick Floating Action Pills: Zentrieren (3D Compass) + Gesamtroute Übersicht + ETA Teilen */}
+                  <div className="flex items-center gap-1.5 flex-wrap">
                     <button
                       type="button"
                       onClick={handleLocateMe}
-                      className="self-start px-3 py-1.5 rounded-full bg-zinc-950/95 border border-sky-400/35 text-sky-300 text-xs font-semibold inline-flex items-center gap-1.5 shadow-xl cursor-pointer"
+                      className={`px-3 py-1.5 rounded-full backdrop-blur-xl border text-xs font-semibold inline-flex items-center gap-1.5 shadow-xl transition-colors cursor-pointer ${
+                        followCamera
+                          ? 'bg-sky-500/25 border-sky-400/50 text-sky-200'
+                          : 'bg-zinc-950/92 border-white/15 text-zinc-200 hover:text-white'
+                      }`}
                     >
-                      <LocateFixed className="w-3.5 h-3.5" />
+                      <LocateFixed className="w-3.5 h-3.5 text-sky-400" />
                       {tp('Zentrieren')}
                     </button>
-                  )}
+
+                    <button
+                      type="button"
+                      onClick={handleShowRouteOverview}
+                      className="px-3 py-1.5 rounded-full bg-zinc-950/92 backdrop-blur-xl border border-white/15 text-zinc-200 hover:text-white text-xs font-semibold inline-flex items-center gap-1.5 shadow-xl transition-colors cursor-pointer"
+                    >
+                      <MapIcon className="w-3.5 h-3.5 text-violet-400" />
+                      {tp('Übersicht')}
+                    </button>
+
+                    {routeInfo && !routeInfo.loading && (
+                      <button
+                        type="button"
+                        onClick={handleShareEta}
+                        className="ml-auto px-3 py-1.5 rounded-full bg-zinc-950/92 backdrop-blur-xl border border-white/15 text-zinc-200 hover:text-white text-xs font-semibold inline-flex items-center gap-1.5 shadow-xl transition-colors cursor-pointer"
+                      >
+                        <Share2 className="w-3.5 h-3.5 text-amber-400" />
+                        {tp('ETA teilen')}
+                      </button>
+                    )}
+                  </div>
 
                   <div className="rounded-2xl bg-zinc-950/95 backdrop-blur-2xl border border-white/15 p-3 shadow-2xl shadow-black/80 flex flex-col gap-2.5">
                     {/* Top Row: ETA, Distance & Exit Button */}
@@ -1812,9 +2022,9 @@ export function UnifiedCityMap({
                       </button>
                     </div>
 
-                    {/* Bottom Row: Mode Switcher + Voice Toggle */}
+                    {/* Bottom Row: Mode Switcher + Uber/Bolt Ride Popover + Voice/Haptics */}
                     <div className="flex items-center justify-between gap-1.5 pt-2 border-t border-white/10">
-                      <div className="flex items-center gap-1">
+                      <div className="flex items-center gap-1 flex-wrap">
                         <button
                           type="button"
                           onClick={() => setRouteMode('foot')}
@@ -1848,6 +2058,93 @@ export function UnifiedCityMap({
                           <TrainFront className="w-3.5 h-3.5 text-amber-400" />
                           {tp('Öffis')}
                         </a>
+
+                        {/* Uber / Bolt / Taxi Ride Popover */}
+                        {hasAnyMobilityPartner && (
+                          <div className="relative">
+                            {rideMenuOpen && (
+                              <div className="absolute bottom-11 left-0 w-60 rounded-2xl bg-zinc-950/98 backdrop-blur-2xl border border-white/15 p-2.5 shadow-2xl shadow-black/85 space-y-1.5 z-40">
+                                <div className="px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-zinc-500">
+                                  {tp('Fahrt buchen')}
+                                </div>
+                                {(mobilityConfig ? mobilityConfig.uberEnabled : true) && (
+                                  <a
+                                    href={uberUrl}
+                                    target="_blank"
+                                    rel="noreferrer"
+                                    onClick={() => {
+                                      trackMobilityClick('uber');
+                                      setRideMenuOpen(false);
+                                    }}
+                                    className="w-full px-3 py-2 rounded-xl bg-white/[0.05] hover:bg-white/[0.12] text-xs font-semibold text-white flex items-center justify-between transition-colors"
+                                  >
+                                    <span>Uber</span>
+                                    <ExternalLink className="w-3.5 h-3.5 text-zinc-400" />
+                                  </a>
+                                )}
+                                {(mobilityConfig ? mobilityConfig.boltEnabled : true) && (
+                                  <div className="space-y-1">
+                                    <a
+                                      href={boltUrl}
+                                      target="_blank"
+                                      rel="noreferrer"
+                                      onClick={() => {
+                                        trackMobilityClick('bolt');
+                                        setRideMenuOpen(false);
+                                      }}
+                                      className="w-full px-3 py-2 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/25 text-xs font-semibold text-emerald-300 flex items-center justify-between transition-colors"
+                                    >
+                                      <span>Bolt</span>
+                                      <ExternalLink className="w-3.5 h-3.5" />
+                                    </a>
+                                    {mobilityConfig?.boltPromoCode && (
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          navigator.clipboard?.writeText(mobilityConfig.boltPromoCode);
+                                          toast(tp('Promo-Code kopiert!'), 'success');
+                                        }}
+                                        className="w-full px-2.5 py-1 rounded-lg bg-emerald-500/10 text-[10px] font-mono text-emerald-300 hover:bg-emerald-500/20 text-left cursor-pointer"
+                                      >
+                                        Code: {mobilityConfig.boltPromoCode}
+                                      </button>
+                                    )}
+                                  </div>
+                                )}
+                                {mobilityConfig?.taxiEnabled && (
+                                  <a
+                                    href={mobilityConfig.taxiUrl || 'tel:+43140100'}
+                                    target={mobilityConfig.taxiUrl?.startsWith('http') ? '_blank' : undefined}
+                                    rel="noreferrer"
+                                    onClick={() => {
+                                      trackMobilityClick('taxi');
+                                      setRideMenuOpen(false);
+                                    }}
+                                    className="w-full px-3 py-2 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/25 text-xs font-semibold text-amber-300 flex items-center justify-between transition-colors"
+                                  >
+                                    <span>{mobilityConfig.taxiLabel || 'Taxi'}</span>
+                                    <ExternalLink className="w-3.5 h-3.5" />
+                                  </a>
+                                )}
+                              </div>
+                            )}
+
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setAudioMenuOpen(false);
+                                setRideMenuOpen((v) => !v);
+                              }}
+                              className={`px-2.5 py-1.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer ${
+                                rideMenuOpen
+                                  ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/35'
+                                  : 'text-zinc-300 hover:bg-white/10 hover:text-white'
+                              }`}
+                            >
+                              {tp('Fahrt')}
+                            </button>
+                          </div>
+                        )}
                       </div>
 
                       {/* Audio & Vibration Controls Popover */}
@@ -1961,7 +2258,10 @@ export function UnifiedCityMap({
 
                         <button
                           type="button"
-                          onClick={() => setAudioMenuOpen((v) => !v)}
+                          onClick={() => {
+                            setRideMenuOpen(false);
+                            setAudioMenuOpen((v) => !v);
+                          }}
                           aria-label={tp('Sprachansagen')}
                           className={`h-8 px-2.5 rounded-xl border flex items-center gap-1.5 text-xs font-semibold transition-colors cursor-pointer ${
                             audioMenuOpen || (voiceEnabled && navVolume > 0)

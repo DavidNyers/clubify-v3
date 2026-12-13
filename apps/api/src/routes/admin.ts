@@ -869,6 +869,19 @@ adminRoutes.get('/platform-settings', requireRole('admin'), async (c) => {
       flashDealsEnabled: bool('flash_deals_enabled', DEFAULT_PLATFORM_SETTINGS.flashDealsEnabled),
       autoTranslateEnabled: bool('auto_translate_enabled', DEFAULT_PLATFORM_SETTINGS.autoTranslateEnabled),
       allianceEnabled: bool('alliance_enabled', DEFAULT_PLATFORM_SETTINGS.allianceEnabled),
+      // Mobility Affiliate Partners (Uber, Bolt, Local Taxi)
+      uberEnabled: bool('mobility_uber_enabled', true),
+      uberClientId: map.get('mobility_uber_client_id') || '',
+      uberAffiliateUrl: map.get('mobility_uber_affiliate_url') || '',
+      boltEnabled: bool('mobility_bolt_enabled', true),
+      boltAffiliateUrl: map.get('mobility_bolt_affiliate_url') || '',
+      boltPromoCode: map.get('mobility_bolt_promo_code') || '',
+      taxiEnabled: bool('mobility_taxi_enabled', false),
+      taxiLabel: map.get('mobility_taxi_label') || 'Taxi 40100',
+      taxiUrl: map.get('mobility_taxi_url') || 'tel:+43140100',
+      uberClicks: num('mobility_uber_clicks', 0),
+      boltClicks: num('mobility_bolt_clicks', 0),
+      taxiClicks: num('mobility_taxi_clicks', 0),
     },
     broadcastHistory,
     integrations: [
@@ -896,6 +909,15 @@ adminRoutes.patch('/platform-settings', requireRole('admin'), async (c) => {
     ['flash_deals_enabled', String(body.flashDealsEnabled !== false), 'boolean'],
     ['auto_translate_enabled', String(body.autoTranslateEnabled !== false), 'boolean'],
     ['alliance_enabled', String(body.allianceEnabled !== false), 'boolean'],
+    ['mobility_uber_enabled', String(body.uberEnabled !== false), 'boolean'],
+    ['mobility_uber_client_id', String(body.uberClientId || '').trim(), 'string'],
+    ['mobility_uber_affiliate_url', String(body.uberAffiliateUrl || '').trim(), 'string'],
+    ['mobility_bolt_enabled', String(body.boltEnabled !== false), 'boolean'],
+    ['mobility_bolt_affiliate_url', String(body.boltAffiliateUrl || '').trim(), 'string'],
+    ['mobility_bolt_promo_code', String(body.boltPromoCode || '').trim(), 'string'],
+    ['mobility_taxi_enabled', String(Boolean(body.taxiEnabled)), 'boolean'],
+    ['mobility_taxi_label', String(body.taxiLabel || 'Taxi 40100').trim(), 'string'],
+    ['mobility_taxi_url', String(body.taxiUrl || 'tel:+43140100').trim(), 'string'],
   ];
   for (const [key, value, type] of pairs) {
     await db

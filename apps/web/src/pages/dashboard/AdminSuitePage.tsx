@@ -86,6 +86,18 @@ export function AdminSuitePage({ mode = 'admin' }: { mode?: 'admin' | 'moderator
     flashDealsEnabled: true,
     autoTranslateEnabled: true,
     allianceEnabled: true,
+    uberEnabled: true,
+    uberClientId: '',
+    uberAffiliateUrl: '',
+    boltEnabled: true,
+    boltAffiliateUrl: '',
+    boltPromoCode: '',
+    taxiEnabled: false,
+    taxiLabel: 'Taxi 40100',
+    taxiUrl: 'tel:+43140100',
+    uberClicks: 0,
+    boltClicks: 0,
+    taxiClicks: 0,
   });
   const [bcTitle, setBcTitle] = useState('');
   const [bcMessage, setBcMessage] = useState('');

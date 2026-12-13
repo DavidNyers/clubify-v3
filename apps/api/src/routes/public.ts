@@ -6,6 +6,7 @@ import {
   events,
   notifications,
   reviews,
+  settings,
   ticketCategories,
   userFavorites,
   users,
@@ -233,4 +234,41 @@ publicRoutes.post('/ping-location', requireAuth, async (c) => {
     })
     .where(eq(users.id, user.id));
   return c.json({ ok: true });
+});
+
+// Public Mobility Affiliate Partners (Uber, Bolt, Local Taxi) configured in Admin Panel
+publicRoutes.get('/mobility-partners', async (c) => {
+  const rows = await db.select().from(settings);
+  const map = new Map(rows.map((r) => [r.key, r.value]));
+  const bool = (k: string, d: boolean) => (map.has(k) ? map.get(k) === 'true' : d);
+
+  return c.json({
+    uberEnabled: bool('mobility_uber_enabled', true),
+    uberClientId: map.get('mobility_uber_client_id') || '',
+    uberAffiliateUrl: map.get('mobility_uber_affiliate_url') || '',
+    boltEnabled: bool('mobility_bolt_enabled', true),
+    boltAffiliateUrl: map.get('mobility_bolt_affiliate_url') || '',
+    boltPromoCode: map.get('mobility_bolt_promo_code') || '',
+    taxiEnabled: bool('mobility_taxi_enabled', false),
+    taxiLabel: map.get('mobility_taxi_label') || 'Taxi 40100',
+    taxiUrl: map.get('mobility_taxi_url') || 'tel:+43140100',
+  });
+});
+
+// Track Mobility Affiliate Clicks for Admin Analytics
+publicRoutes.post('/mobility-partners/click', async (c) => {
+  const body = await c.req.json().catch(() => ({}));
+  const provider = String(body.provider || '');
+  if (!['uber', 'bolt', 'taxi'].includes(provider)) {
+    return c.json({ error: 'Invalid provider' }, 400);
+  }
+  const key = `mobility_${provider}_clicks`;
+  const [existing] = await db.select().from(settings).where(eq(settings.key, key));
+  const nextCount = (existing ? Number(existing.value) || 0 : 0) + 1;
+  const now = new Date().toISOString();
+  await db
+    .insert(settings)
+    .values({ key, value: String(nextCount), type: 'integer', updatedAt: now })
+    .onConflictDoUpdate({ target: settings.key, set: { value: String(nextCount), updatedAt: now } });
+  return c.json({ ok: true, clicks: nextCount });
 });

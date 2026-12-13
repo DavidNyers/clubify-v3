@@ -1824,6 +1824,13 @@ const CLUBIFY_PHRASES: Record<string, Record<Exclude<Language, 'de'>, string>> =
   'Sprachansagen': { en: 'Voice guidance', es: 'Indicaciones de voz', it: 'Guida vocale', fr: 'Guidage vocal' },
   'Lautstärke': { en: 'Volume', es: 'Volumen', it: 'Volume', fr: 'Volume' },
   'Vibrationen': { en: 'Vibrations', es: 'Vibraciones', it: 'Vibrazioni', fr: 'Vibrazioni' },
+  'Fahrt': { en: 'Ride', es: 'Viaje', it: 'Corsa', fr: 'Course' },
+  'Fahrt buchen': { en: 'Book a ride', es: 'Pedir coche', it: 'Prenota corsa', fr: 'Commander' },
+  'ETA teilen': { en: 'Share ETA', es: 'Compartir llegada', it: 'Condividi arrivo', fr: 'Partager ETA' },
+  'Ankunftszeit kopiert!': { en: 'ETA copied to clipboard!', es: '¡Hora de llegada copiada!', it: 'Orario di arrivo copiato!', fr: 'Heure d’arrivée copiée !' },
+  'Angekommen!': { en: 'You have arrived!', es: '¡Has llegado!', it: 'Sei arrivato!', fr: 'Vous êtes arrivé !' },
+  'QR-Pass öffnen': { en: 'Open QR Pass', es: 'Abrir pase QR', it: 'Apri pass QR', fr: 'Ouvrir pass QR' },
+  'Promo-Code kopiert!': { en: 'Promo code copied!', es: '¡Código promo copiado!', it: 'Codice promo copiato!', fr: 'Code promo copié !' },
 };
 
 const DYNAMIC_PREFIX_REPLACEMENTS: Array<[string, Record<Exclude<Language, 'de'>, string>]> = [
