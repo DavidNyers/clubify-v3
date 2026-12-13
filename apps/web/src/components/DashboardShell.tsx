@@ -363,42 +363,48 @@ export function DashboardShell({
 
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
             {isAdmin && (
-              <CustomSelect
-                value={currentPreviewValue}
-                onChange={(val) => navigate(val)}
-                ariaLabel="Dashboard wechseln"
-                variant="accent"
-                size="sm"
-                menuAlign="right"
-                className="hidden lg:inline-block min-w-[168px]"
-                options={ADMIN_PREVIEW_ROLES.map((r) => ({ value: r.path, label: r.label }))}
-              />
+              <div className="hidden lg:block">
+                <CustomSelect
+                  value={currentPreviewValue}
+                  onChange={(val) => navigate(val)}
+                  ariaLabel="Dashboard wechseln"
+                  variant="accent"
+                  size="sm"
+                  menuAlign="right"
+                  className="min-w-[168px]"
+                  options={ADMIN_PREVIEW_ROLES.map((r) => ({ value: r.path, label: r.label }))}
+                />
+              </div>
             )}
 
-            <CustomSelect
-              value={language}
-              onChange={(val) => setLanguage(val as any)}
-              ariaLabel="Sprache"
-              size="sm"
-              menuAlign="right"
-              className="hidden sm:inline-block min-w-[116px]"
-              options={LANGUAGES.map((l) => ({
-                value: l,
-                label: `${l.toUpperCase()} · ${LANGUAGE_META[l].label}`,
-              }))}
-            />
-            <CustomSelect
-              value={language}
-              onChange={(val) => setLanguage(val as any)}
-              ariaLabel="Sprache"
-              size="sm"
-              menuAlign="right"
-              className="sm:hidden w-[62px]"
-              options={LANGUAGES.map((l) => ({
-                value: l,
-                label: l.toUpperCase(),
-              }))}
-            />
+            <div className="hidden sm:block">
+              <CustomSelect
+                value={language}
+                onChange={(val) => setLanguage(val as any)}
+                ariaLabel="Sprache"
+                size="sm"
+                menuAlign="right"
+                className="min-w-[116px]"
+                options={LANGUAGES.map((l) => ({
+                  value: l,
+                  label: `${l.toUpperCase()} · ${LANGUAGE_META[l].label}`,
+                }))}
+              />
+            </div>
+            <div className="sm:hidden">
+              <CustomSelect
+                value={language}
+                onChange={(val) => setLanguage(val as any)}
+                ariaLabel="Sprache"
+                size="sm"
+                menuAlign="right"
+                className="w-[62px]"
+                options={LANGUAGES.map((l) => ({
+                  value: l,
+                  label: l.toUpperCase(),
+                }))}
+              />
+            </div>
 
             <button
               type="button"
